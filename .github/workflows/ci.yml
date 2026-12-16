@@ -174,6 +174,17 @@ jobs:
             -d '{"name":"CI","email":"ci@example.com","password":"ci-password-1"}' \
             | tee /dev/stderr | grep -q '"email":"ci@example.com"'
 
+      # The new user reaches the search index through users-svc's search feed within a few seconds
+      - name: Search smoke test
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error 'http://localhost:3000/search?q=CI&type=user' | tee /dev/stderr | grep -q '"type":"user"'; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+
       # The web app's nginx serves its pages and forwards /api to the gateway, on one origin
       - name: Web app smoke test
         run: |

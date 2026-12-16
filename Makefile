@@ -18,7 +18,7 @@ GOVULNCHECK_VERSION    ?= latest
 GOBIN ?= $(shell go env GOPATH)/bin
 export PATH := $(GOBIN):$(PATH)
 
-SERVICES := api-gateway users-svc posts-svc comments-svc mailer-svc
+SERVICES := api-gateway users-svc posts-svc comments-svc mailer-svc search-svc
 
 .PHONY: help
 help: ## List the available targets

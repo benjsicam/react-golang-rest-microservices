@@ -25,6 +25,7 @@ import (
 	commentsv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/comments/v1"
 	mailerv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/mailer/v1"
 	postsv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/posts/v1"
+	searchv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/search/v1"
 	usersv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/users/v1"
 	"github.com/benjsicam/react-golang-rest-microservices/internal/gateway"
 	"github.com/benjsicam/react-golang-rest-microservices/internal/platform/app"
@@ -170,6 +171,7 @@ func dial(config gateway.Config) (gateway.Clients, func(), error) {
 		"posts":    config.PostsServiceURL,
 		"comments": config.CommentsServiceURL,
 		"mailer":   config.MailerServiceURL,
+		"search":   config.SearchServiceURL,
 	}
 
 	conns := map[string]*grpc.ClientConn{}
@@ -195,11 +197,15 @@ func dial(config gateway.Config) (gateway.Clients, func(), error) {
 		Posts:    postsv1.NewPostServiceClient(conns["posts"]),
 		Comments: commentsv1.NewCommentServiceClient(conns["comments"]),
 		Mailer:   mailerv1.NewMailerServiceClient(conns["mailer"]),
+		Search:   searchv1.NewSearchServiceClient(conns["search"]),
 		Health:   map[string]healthpb.HealthClient{},
 	}
 
 	for backend, conn := range conns {
-		clients.Health[backend] = healthpb.NewHealthClient(conn)
+		// The gateway is ready without search: only searches fail while it is down
+		if backend != "search" {
+			clients.Health[backend] = healthpb.NewHealthClient(conn)
+		}
 	}
 
 	return clients, closeAll, nil

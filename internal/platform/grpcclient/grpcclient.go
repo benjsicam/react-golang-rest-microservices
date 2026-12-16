@@ -7,11 +7,11 @@ import (
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
-	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc/filters"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/benjsicam/react-golang-rest-microservices/internal/platform/grpcserver"
 	"github.com/benjsicam/react-golang-rest-microservices/internal/platform/logging"
 )
 
@@ -37,8 +37,9 @@ func Dial(target string, timeout time.Duration, options ...grpc.DialOption) (*gr
 
 	defaults := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		// A span per call, whose trace context goes with it in the metadata. Readiness checks are not traced.
-		grpc.WithStatsHandler(otelgrpc.NewClientHandler(otelgrpc.WithFilter(filters.Not(filters.HealthCheck())))),
+		// A span per call, whose trace context goes with it in the metadata, but for the background calls: readiness
+		// checks and search feed reads (see grpcserver.Traced)
+		grpc.WithStatsHandler(otelgrpc.NewClientHandler(otelgrpc.WithFilter(grpcserver.Traced))),
 		grpc.WithDefaultServiceConfig(serviceConfig),
 		grpc.WithChainUnaryInterceptor(RequestIDInterceptor, DeadlineInterceptor(timeout)),
 		grpc.WithChainStreamInterceptor(streamRequestIDInterceptor),

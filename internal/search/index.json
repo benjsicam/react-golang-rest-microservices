@@ -1,0 +1,43 @@
+{
+  "settings": {
+    "index": {
+      "number_of_shards": 1,
+      "auto_expand_replicas": "0-1"
+    },
+    "analysis": {
+      "filter": {
+        "english_possessive_stemmer": { "type": "stemmer", "language": "possessive_english" },
+        "english_stemmer": { "type": "stemmer", "language": "english" }
+      },
+      "analyzer": {
+        "blog_text": {
+          "type": "custom",
+          "tokenizer": "standard",
+          "filter": ["english_possessive_stemmer", "lowercase", "asciifolding", "english_stemmer"]
+        },
+        "blog_exact": {
+          "type": "custom",
+          "tokenizer": "standard",
+          "filter": ["lowercase", "asciifolding"]
+        }
+      }
+    }
+  },
+  "mappings": {
+    "dynamic": "strict",
+    "properties": {
+      "type": { "type": "keyword" },
+      "id": { "type": "keyword" },
+      "key": { "type": "keyword" },
+      "author": { "type": "keyword" },
+      "post": { "type": "keyword" },
+      "owner": { "type": "keyword" },
+      "draft": { "type": "boolean" },
+      "createdAt": { "type": "date" },
+      "title": { "type": "text", "analyzer": "blog_text", "fields": { "exact": { "type": "text", "analyzer": "blog_exact" } } },
+      "body": { "type": "text", "analyzer": "blog_text", "fields": { "exact": { "type": "text", "analyzer": "blog_exact" } } },
+      "text": { "type": "text", "analyzer": "blog_text", "fields": { "exact": { "type": "text", "analyzer": "blog_exact" } } },
+      "name": { "type": "text", "analyzer": "blog_text", "fields": { "exact": { "type": "text", "analyzer": "blog_exact" } } }
+    }
+  }
+}

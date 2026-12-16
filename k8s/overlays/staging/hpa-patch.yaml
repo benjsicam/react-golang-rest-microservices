@@ -46,3 +46,11 @@ metadata:
 spec:
   minReplicas: 2
   maxReplicas: 4
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: search-svc
+spec:
+  minReplicas: 2
+  maxReplicas: 4

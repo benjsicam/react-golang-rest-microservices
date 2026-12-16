@@ -416,6 +416,7 @@ type RateLimitName string
 //     with a stolen access token. A successful change clears the count.
 //   - forgot password: per client IP, and per account, so that nobody can flood an inbox with reset mails.
 //   - reset password: per client IP.
+//   - search: per client IP, since each search costs OpenSearch far more than a read of a record.
 const (
 	LoginPerIP                   RateLimitName = "loginPerIp"
 	LoginFailuresPerAccountAndIP RateLimitName = "loginFailuresPerAccountAndIp"
@@ -426,6 +427,7 @@ const (
 	ForgotPasswordPerIP          RateLimitName = "forgotPasswordPerIp"
 	ForgotPasswordPerAccount     RateLimitName = "forgotPasswordPerAccount"
 	ResetPasswordPerIP           RateLimitName = "resetPasswordPerIp"
+	SearchPerIP                  RateLimitName = "searchPerIp"
 )
 
 // RateLimits are the limits by name.
@@ -439,6 +441,7 @@ var RateLimits = map[RateLimitName]RateLimit{
 	ForgotPasswordPerIP:          {10, 60 * time.Minute},
 	ForgotPasswordPerAccount:     {3, 60 * time.Minute},
 	ResetPasswordPerIP:           {20, 15 * time.Minute},
+	SearchPerIP:                  {120, time.Minute},
 }
 
 // A fixed window: the first hit of a window starts its expiry. Returns the count and the time left in the window.

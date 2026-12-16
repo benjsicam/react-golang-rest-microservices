@@ -10,6 +10,7 @@ import { FeedPage } from '../posts/FeedPage'
 import { MyPostsPage } from '../posts/MyPostsPage'
 import { EditPostPage, NewPostPage } from '../posts/PostEditorPage'
 import { PostPage } from '../posts/PostPage'
+import { SearchPage } from '../search/SearchPage'
 import { UserPage } from '../users/UserPage'
 import { NotFoundPage, RouteErrorPage } from './ErrorPages'
 import { Layout } from './Layout'
@@ -28,6 +29,7 @@ export const routes: RouteObject[] = [
       { path: ROUTES.FORGOT_PASSWORD, Component: ForgotPasswordPage },
       { path: ROUTES.RESET_PASSWORD, Component: ResetPasswordPage },
       { path: ROUTES.POST, Component: PostPage },
+      { path: ROUTES.SEARCH, Component: SearchPage },
       {
         Component: RequireAuth,
         children: [

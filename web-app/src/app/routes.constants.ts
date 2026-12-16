@@ -13,13 +13,18 @@ export const ROUTES = {
   NEW_POST: '/posts/new',
   POST: '/posts/:id',
   EDIT_POST: '/posts/:id/edit',
-  USER: '/users/:id'
+  USER: '/users/:id',
+  SEARCH: '/search'
 } as const
 
 /** The query parameters the pages read. */
 export const SEARCH_PARAMS = {
-  /** The feed's search */
+  /** The words of the feed's search and of the search page */
   QUERY: 'q',
+  /** The kinds of record the search page is limited to, comma-separated */
+  TYPE: 'type',
+  /** The order of the search page's results */
+  SORT: 'sort',
   /** The token of a password reset link */
   RESET_TOKEN: 'token'
 } as const

@@ -51,6 +51,7 @@ jobs:
           - image: posts-svc
           - image: comments-svc
           - image: mailer-svc
+          - image: search-svc
           # The web app has a Dockerfile of its own; the Go services share the root one
           - image: web-app
             context: web-app

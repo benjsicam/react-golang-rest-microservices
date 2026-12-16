@@ -6,7 +6,8 @@ A full-stack blogging app in one repository: a [React](https://react.dev/) web a
 
 - **Web app**: a React single-page app built with [Vite](https://vite.dev/): sign up, log in, reset a forgotten password, manage the account, and write, edit and comment on posts, with new posts and comments appearing live.
 - **REST API gateway**: code first with [Huma](https://huma.rocks/) on the standard library's `net/http`: the Go types of the operations are the single source of the request validation and the OpenAPI 3.1 document (Swagger UI included), with live updates over server-sent events, embedding of related records with one lookup per page, Prisma-style filtering and sorting, and cursor pagination.
-- **gRPC microservices**: users, posts, comments and mail, each its own binary with its own PostgreSQL database, behind [Protocol Buffers](https://protobuf.dev/) contracts managed with [buf](https://buf.build/).
+- **Search**: one `GET /search` over posts, comments and authors (by name, never by email) with [OpenSearch](https://opensearch.org/): ranked by relevance or date, typo tolerant, with `"exact phrases"`, `-exclusions` and alternatives, highlighted matches, filters by type, author and date, and cursor pages. Drafts and their comments are found by their author only. The index follows every change through a transactional outbox, so a write is never lost on its way to it.
+- **gRPC microservices**: users, posts, comments, search and mail, each its own binary with its own PostgreSQL database, behind [Protocol Buffers](https://protobuf.dev/) contracts managed with [buf](https://buf.build/).
 - **Security**: HTTP-only cookie auth with rotating refresh tokens, CSRF and CORS protection, Redis-backed rate limits, request validation and limits, and error masking.
 - **Operations**: structured JSON logs (`log/slog`) with request and trace ids across services, distributed tracing with [OpenTelemetry](https://opentelemetry.io/) through an OpenTelemetry Collector to [Jaeger](https://www.jaegertracing.io/), gRPC and HTTP health checks, PgBouncer connection pooling and a Redis read cache.
 - **Delivery**: unit tests and end-to-end integration tests against real PostgreSQL and Redis ([Testcontainers](https://golang.testcontainers.org/)), [golangci-lint](https://golangci-lint.run/), [GitHub Actions](https://github.com/features/actions) CI, distroless images, Docker Compose for local runs, and [Kustomize](https://kustomize.io/) manifests deployed to dev, staging and prod.
@@ -18,7 +19,7 @@ A full-stack blogging app in one repository: a [React](https://react.dev/) web a
 | Web app | React, Vite, [TanStack Query](https://tanstack.com/query), [React Router](https://reactrouter.com/), [openapi-typescript](https://openapi-ts.dev/) and [openapi-fetch](https://openapi-ts.dev/openapi-fetch/), nginx |
 | API gateway | Go, [Huma v2](https://huma.rocks/) (code-first OpenAPI 3.1 and validation) on `net/http`, [golang-jwt](https://github.com/golang-jwt/jwt), [rs/cors](https://github.com/rs/cors), server-sent events |
 | Microservices | Go, [grpc-go](https://github.com/grpc/grpc-go), Protocol Buffers with [buf](https://buf.build/), [pgx](https://github.com/jackc/pgx), [goose](https://github.com/pressly/goose) (migrations), `html/template` and [go-mail](https://github.com/wneessen/go-mail) |
-| Data | [PostgreSQL](https://www.postgresql.org/), [PgBouncer](https://www.pgbouncer.org/), [Redis](https://redis.io/) with [go-redis](https://github.com/redis/go-redis) |
+| Data | [PostgreSQL](https://www.postgresql.org/), [PgBouncer](https://www.pgbouncer.org/), [Redis](https://redis.io/) with [go-redis](https://github.com/redis/go-redis), [OpenSearch](https://opensearch.org/) 3 with [opensearch-go](https://github.com/opensearch-project/opensearch-go) |
 | Observability | `log/slog` (JSON, or [tint](https://github.com/lmittmann/tint) for a terminal), OpenTelemetry traces over OTLP (HTTP, gRPC, pgx, Redis and SMTP instrumented), the [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/), [Jaeger](https://www.jaegertracing.io/) v2 |
 | Tooling | [golangci-lint](https://golangci-lint.run/) v2, [govulncheck](https://go.dev/doc/security/vuln/), [testify](https://github.com/stretchr/testify), [Testcontainers](https://golang.testcontainers.org/), [miniredis](https://github.com/alicebob/miniredis), [caarlos0/env](https://github.com/caarlos0/env), GNU Make; ESLint and Vitest for the web app |
 | Delivery | Docker ([distroless](https://github.com/GoogleContainerTools/distroless) static images), Docker Compose, [Mailpit](https://mailpit.axllent.org), GitHub Actions, GitHub Container Registry, Kubernetes with Kustomize |
@@ -89,13 +90,16 @@ Run `make help` to list them.
 │   ├── users-svc/           # Accounts and credentials
 │   ├── posts-svc/           # Posts
 │   ├── comments-svc/        # Comments
+│   ├── search-svc/          # Keeps the OpenSearch index current and answers searches
 │   └── mailer-svc/          # Renders and sends account emails over SMTP
 ├── internal/
 │   ├── gateway/             # The REST gateway: operations, auth, rate limits, events, OpenAPI
 │   ├── users/ posts/ comments/   # The gRPC services and their SQL migrations
 │   ├── mailer/              # Templates (html/template) and the SMTP sender
+│   ├── search/              # The index (mapping, aliases), the indexer and the search queries
 │   └── platform/            # Shared: config, logging, tracing, gRPC server and client, health, Postgres,
-│                            # the Prisma-style query translator, the entity cache, error mapping, test helpers
+│                            # the Prisma-style query translator, the entity cache, the search change feeds,
+│                            # error mapping, test helpers
 ├── proto/                   # Protocol Buffers contracts (buf module)
 ├── gen/                     # Go code generated from proto/ by `make proto` (committed)
 ├── api/openapi.json         # The gateway's OpenAPI document (generated by `make openapi`, committed)
@@ -208,14 +212,14 @@ Each event's `data` is the record as JSON, with `expand` applied. The gateway as
 - **Forgotten password**: `POST /auth/forgot-password` always answers 202, before the account is even looked up, so that neither the answer nor its timing tells whether an email has an account. The link carries a 256-bit random token that Redis keeps only as a SHA-256 hash; it works once, for 30 minutes, and a newer link, a password change or an email change revokes it. Resetting the password revokes every session and access token of the account.
 - **Email or password change**: revokes every session and every access token of the account at once, on every device, through a per-account token version in Redis that each token carries (`ver` claim) and every authenticated request checks. The session that made the change gets new cookies.
 - **Passwords**: bcrypt (cost 10), at least 8 characters. Logins to unknown emails compare against a dummy hash, so the response time does not reveal which accounts exist.
-- **Rate limits** (Lua scripts in Redis, shared by every replica): login 50 attempts per client address, and failed logins only: 10 per account and address, and 100 per account from every address, per 15 minutes; signup 10 per address per hour; refresh 120 per address per 15 minutes; email and password changes together 10 per account per 15 minutes; forgot-password 10 per address and 3 per account per hour; reset-password 20 per address per 15 minutes. Over a limit, the API answers 429 with `Retry-After`. Behind a proxy, set `TRUST_PROXY` (a hop count such as `1`, or the proxies' addresses or CIDRs) so that the client's address is taken from `X-Forwarded-For`.
+- **Rate limits** (Lua scripts in Redis, shared by every replica): login 50 attempts per client address, and failed logins only: 10 per account and address, and 100 per account from every address, per 15 minutes; signup 10 per address per hour; refresh 120 per address per 15 minutes; email and password changes together 10 per account per 15 minutes; forgot-password 10 per address and 3 per account per hour; reset-password 20 per address per 15 minutes; search 120 per address per minute. Over a limit, the API answers 429 with `Retry-After`. Behind a proxy, set `TRUST_PROXY` (a hop count such as `1`, or the proxies' addresses or CIDRs) so that the client's address is taken from `X-Forwarded-For`.
 - **Limits**: request bodies up to 1 MiB; pages of 1 to 100 records; `where` and `orderBy` nested at most 10 levels.
 - **Errors**: every error has the same JSON body, the `Error` schema: `{ "statusCode", "code", "message", "requestId"? }`. Errors the client caused show their own message; anything else is answered 500 with `Unexpected error.` and the request's id, and logged in full.
 - **Production** (`APP_ENV=production`): no Swagger UI and no OpenAPI document served, and a Content-Security-Policy on top of the security headers every response has.
 
 ### Microservice Layer
 
-`users-svc`, `posts-svc` and `comments-svc` each own one part of the data model and its database; `mailer-svc` sends email. Each is a small `main` package in `cmd/` around a gRPC service in `internal/`, started by `internal/platform/service`: configuration from the environment, logging, tracing, migrations, the connection pool, the cache and the gRPC server, stopped in order on `SIGTERM`. Ownership checks (only its author may edit a post or comment) are made by the services, from the `actor_id` the gateway sends.
+`users-svc`, `posts-svc` and `comments-svc` each own one part of the data model and its database; `search-svc` owns the search index; `mailer-svc` sends email. Each is a small `main` package in `cmd/` around a gRPC service in `internal/`, started by `internal/platform/service`: configuration from the environment, logging, tracing, migrations, the connection pool, the cache and the gRPC server, stopped in order on `SIGTERM`. Ownership checks (only its author may edit a post or comment) are made by the services, from the `actor_id` the gateway sends.
 
 #### Mail
 
@@ -230,6 +234,26 @@ The gateway emails users about what happens to their account, through `mailer-sv
 | `PATCH /me` | `profile-updated` (the fields that changed) | the account |
 
 Emails never hold up or fail the user's action: the gateway sends them after answering, and an email that cannot be sent is logged with its template and the reason, never with the address or the data. `mailer-svc` sends only its known templates, to a single address, with the fields each template declares, and escapes what users typed. SMTP is configured with `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE` (`true` for TLS from the start, usually port 465; otherwise STARTTLS, port 587), `SMTP_USER`, `SMTP_PASS` and `MAIL_FROM`.
+
+#### Search
+
+`GET /search?q=...` searches posts, comments and users with [OpenSearch](https://opensearch.org/), through `search-svc`:
+
+| Parameter | Meaning | Default |
+| --- | --- | --- |
+| `q` | What to look for, 1 to 200 characters: words (each must match, misspellings forgiven, the last one as a prefix while typing), `"exact phrases"`, `-excluded` words, `this \| that` for either, and `prefix*` | required |
+| `type` | `post`, `comment` or `user`, repeated or comma separated | all three |
+| `author` | Only what this user wrote (a user id) | anyone |
+| `from`, `to` | Only what was created from this time, and before that one (RFC 3339) | any time |
+| `sort` | `relevance`, or `newest` first | `relevance` |
+| `first`, `after` | Page size (1 to 50) and the cursor of the last result already read | 20 |
+
+Each result has its `type`, its `score`, a `cursor`, its `highlights` (the matching parts of the title, body, text or name, as a list of parts with `match` set on the matches, so a client never has to render HTML) and the record itself as `post`, `comment` or `user`, with the author embedded; the page has `totalCount` and `pageInfo`. Users are found by name only: emails are never indexed. Over 120 searches per minute from one client address, the API answers 429; while OpenSearch is unreachable, 503 `SERVICE_UNAVAILABLE`, and every other route keeps working.
+
+- **Visibility.** Every indexed record carries whether it is a draft and who may see it: a post its author, a comment the author of its post. Searches match drafts only for that user, and the gateway checks again each record it returns, as it does for every read.
+- **Never losing a change.** users-svc, posts-svc and comments-svc record each change to a searchable field in a `search_outbox` table, from a database trigger, in the transaction of the change itself. Each serves its outbox as a change feed (`SearchFeedService`); search-svc reads the feeds every second (`SEARCH_POLL_INTERVAL_MS`), loads each changed record from the database, indexes it with its change number as an external version (so an older change never overwrites a newer one, and indexing twice is harmless), and only then acknowledges the changes, which deletes them. A change made while search-svc or OpenSearch is down waits in the outbox. Every replica of search-svc can follow the feeds at once.
+- **Reindexing.** The index is versioned (`blog-search-v1`), behind a read alias (`blog-search`) and a write alias. When search-svc starts with a mapping version the cluster does not have yet, it creates the new index, points the write alias at it, has every service queue all its records again, and swaps the read alias over in one step once they are indexed, so searches use the old index until the new one is full. The same happens when the index is missing, such as on a new cluster.
+- **Configuration.** `OPENSEARCH_URL` (`http://localhost:9200`), `OPENSEARCH_USERNAME`, `OPENSEARCH_PASSWORD`, `SEARCH_INDEX` (`blog-search`), and `USERS_SVC_URL`, `POSTS_SVC_URL` and `COMMENTS_SVC_URL` for the feeds.
 
 ### Persistence Layer
 
@@ -272,7 +296,7 @@ Every service logs with `log/slog`: one JSON object per line on stdout, with the
 - **Request ids**: the gateway takes the id from an `X-Request-Id` header when it is usable (up to 128 letters, digits and `._:-`), or makes one, answers it in the `X-Request-Id` response header and sends it to the microservices in the `x-request-id` gRPC metadata, so every log line of a request, in every service, carries the same `requestId`.
 - **Tracing**: with `OTEL_EXPORTER_OTLP_ENDPOINT` set, every service exports OpenTelemetry traces (see [Distributed Tracing](#distributed-tracing)), and every log line written while handling a request names its trace and span, so the logs of a trace and the trace of a log line are one search away.
 - **Gateway**: one line per HTTP request once it is answered (method, path, client address, status, duration), at `warn` for 4xx and `error` for 5xx; the health probes are not logged.
-- **Microservices**: one line per gRPC call (method, status, duration), at `debug` for health checks. Requests and responses are never logged.
+- **Microservices**: one line per gRPC call (method, status, duration), at `debug` for health checks and the reads of the search change feeds, which search-svc makes every second. Requests and responses are never logged.
 - **Redaction**: passwords, tokens, cookies and authorization headers are replaced with `[Redacted]` wherever they appear in a log line.
 - **Errors**: the microservices answer every error with a gRPC status (an invalid query `INVALID_ARGUMENT`, a missing record `NOT_FOUND`, a duplicate `ALREADY_EXISTS`, a missing related record `FAILED_PRECONDITION`, a serialization failure `ABORTED`, an unreachable database `UNAVAILABLE`, anything else `INTERNAL`), with their own messages, never the database's.
 - **Shutdown**: on `SIGTERM` the services stop taking requests, finish the ones in flight, and close their connections before exiting; a failure to start is logged at `fatal`, with exit status 1.
@@ -286,7 +310,8 @@ api-gateway ─┐
 users-svc   ─┤
 posts-svc   ─┼─(OTLP/gRPC)─> OpenTelemetry Collector ─(OTLP/gRPC)─> Jaeger (storage, query API, UI)
 comments-svc─┤                memory limit, scrubbing,
-mailer-svc  ─┘                batching, retries
+search-svc  ─┤                batching, retries
+mailer-svc  ─┘
 ```
 
 **What is traced**
@@ -299,6 +324,7 @@ mailer-svc  ─┘                batching, retries
 | Redis | One span per command or pipeline (`get`, `mget`, `evalsha`), in the gateway and the entity cache | `redisotel`, without the arguments (they hold sessions, reset tokens and cached personal data) or the code that sent them. Dialing, which the pool does outside any request, is not traced. |
 | Live events | `send post-added` when a request publishes an event, and `process post-added` for each stream that sends it, in the publishing request's trace and linked to the stream's own | The event carries its trace context over Redis (`_traceContext`). An event a stream skips is marked `messaging.event.filtered`. |
 | Mail | `render <template>` and `smtp send` (server address and port) in mailer-svc | Never the recipient or the template's data. |
+| Search | In search-svc: one client span per OpenSearch request (`search blog-search`, `bulk blog-search-write`, `indices.create ...`; `db.system.name` `opensearch`), `index <type>` around each batch of changes it indexes (with the bulk request and the acknowledgment to the feed), and `prepare <index>` when it starts | Never the query's text or the documents. The reads of the change feeds, every second and mostly empty, are not traced. |
 
 Every span carries the service's resource: `service.name`, `service.version`, `service.namespace` (`blog`), `service.instance.id`, `deployment.environment.name` (`APP_ENV`), the host, the process and the container, and in Kubernetes the pod, its UID, the node, the namespace and the deployment (`OTEL_RESOURCE_ATTRIBUTES`, from the downward API).
 
@@ -331,17 +357,17 @@ Every microservice implements the standard [gRPC health checking protocol](https
 - The empty service name, or the service's own name (such as `blog.users.v1.UserService`), reports readiness: `SERVING` only when its database answers.
 - The `liveness` service name reports that the process is up without touching the database.
 
-The images have no shell: each binary has a `healthcheck` command, which Docker Compose uses. The Kubernetes manifests use native gRPC probes. The API gateway serves `GET /healthz` (liveness) and `GET /readyz`, which returns 200 only when every microservice reports `SERVING` and 503 with each service's status otherwise.
+The images have no shell: each binary has a `healthcheck` command, which Docker Compose uses. The Kubernetes manifests use native gRPC probes. The API gateway serves `GET /healthz` (liveness) and `GET /readyz`, which returns 200 only when every microservice reports `SERVING` and 503 with each service's status otherwise. search-svc is ready when OpenSearch answers, and the gateway's readiness leaves it out: while search is down, only `GET /search` fails.
 
 ## Testing
 
 ```bash
 make test               # unit tests, with the race detector
-make test-integration   # everything, against PostgreSQL and Redis started in Docker by Testcontainers
+make test-integration   # everything, against PostgreSQL, Redis and OpenSearch started in Docker by Testcontainers
 ```
 
 - **Unit tests** cover the query translator (filters, sorting, cursors, SQL injection attempts), the entity cache (with miniredis), error mapping, logging and redaction, mail templates, and the gateway's filters, sessions and token rotation, rate limiter, password resets, CSRF, client addresses and error responses.
-- **Integration tests** (`//go:build integration`) run each service over gRPC against a real PostgreSQL in a schema of its own, and the whole gateway end to end: the four services on in-memory gRPC connections, real databases, and every flow over HTTP: signup, login, sessions and refresh token reuse, profile, email and password changes, password resets from the mail sent, drafts, posts, comments, embedding, filters, pagination, live events, rate limits, CSRF and error responses. Set `TEST_DATABASE_URL` and `TEST_REDIS_ADDR` to use servers of your own instead of Docker.
+- **Integration tests** (`//go:build integration`) run each service over gRPC against a real PostgreSQL in a schema of its own, and the whole gateway end to end: the four services on in-memory gRPC connections, real databases, and every flow over HTTP: signup, login, sessions and refresh token reuse, profile, email and password changes, password resets from the mail sent, drafts, posts, comments, embedding, filters, pagination, live events, search, rate limits, CSRF and error responses. The search tests run search-svc against a real OpenSearch: relevance, typos, phrases, highlights, filters, paging, drafts, deletes, recovery from a deleted index, and the swap to a new index version. Set `TEST_DATABASE_URL`, `TEST_REDIS_ADDR` and `TEST_OPENSEARCH_URL` to use servers of your own instead of Docker.
 - **Web app**: a Vitest suite that renders the whole app in jsdom, answering its API requests with fakes named by the operationIds of `api/openapi.json` (a request to a route the document does not have fails the test), with a 90% coverage gate.
 
 [GitHub Actions](.github/workflows/ci.yml) runs golangci-lint, the unit and integration tests with the race detector, govulncheck, buf lint, format and breaking-change checks, checks that the generated code, the OpenAPI document and the web app's API types are current, tests and builds the web app, then builds the Docker Compose stack and waits for every health check to pass. [Another workflow](.github/workflows/k8s.yml) builds every Kustomize overlay and validates it with kubeconform.
@@ -354,7 +380,7 @@ Everything runs in containers. The root `Dockerfile` builds any of the Go servic
 
 The [Deploy workflow](.github/workflows/deploy.yml) starts when CI passes on `main` (or by hand from the Actions tab, for the tip of `main`):
 
-1. It builds the six images and pushes them to GitHub Container Registry as `ghcr.io/benjsicam/react-golang-rest-microservices/<service>`, tagged with the full commit SHA and `latest`, with signed build provenance (`gh attestation verify oci://<image>:<sha> -R benjsicam/react-golang-rest-microservices`).
+1. It builds the seven images and pushes them to GitHub Container Registry as `ghcr.io/benjsicam/react-golang-rest-microservices/<service>`, tagged with the full commit SHA and `latest`, with signed build provenance (`gh attestation verify oci://<image>:<sha> -R benjsicam/react-golang-rest-microservices`).
 2. It deploys to the `dev`, then `staging`, then `prod` [GitHub Environment](https://docs.github.com/actions/deployment/targeting-different-environments/using-environments-for-deployment): for each it [writes the secret files, pins every image to the commit and applies the Kustomize overlay](.github/workflows/deploy-environment.yml), then waits for every Deployment to roll out.
 
 One-time setup in the repository's **Settings**:
@@ -370,9 +396,10 @@ One-time setup in the repository's **Settings**:
   | `ENTITY_CACHE_ENV` | The contents of `secrets/entity-cache.env` (the read cache's own Redis) |
   | `JWT_ENV` | The contents of `secrets/jwt.env` |
   | `SMTP_ENV` | The contents of `secrets/smtp.env` |
+  | `OPENSEARCH_ENV` | The contents of `secrets/opensearch.env` (the OpenSearch cluster search-svc indexes into) |
 
   An optional `APP_URL` environment variable is shown as the deployment's link.
-- **Packages**: GitHub Container Registry packages start private. Either make the six packages public, or give each namespace an image pull secret for `ghcr.io` and reference it from the service accounts.
+- **Packages**: GitHub Container Registry packages start private. Either make the seven packages public, or give each namespace an image pull secret for `ghcr.io` and reference it from the service accounts.
 
 ## License
 

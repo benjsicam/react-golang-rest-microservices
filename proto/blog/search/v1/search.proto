@@ -1,0 +1,145 @@
+syntax = "proto3";
+
+package blog.search.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// The search of the blog's posts, comments and users, over an OpenSearch index that search-svc keeps.
+service SearchService {
+  // The records a query finds, most relevant (or newest) first. UNAVAILABLE when the index cannot be reached.
+  rpc Search(SearchRequest) returns (SearchResponse);
+}
+
+// What a service whose records are searchable (posts, comments, users) offers search-svc. Every change to a record
+// queues the record's id in the service's database, in the change's own transaction, so that no change is lost
+// between the database and the index: search-svc reads the queue, indexes each record as it is then, and
+// acknowledges what it indexed.
+service SearchFeedService {
+  // The oldest changes not yet acknowledged, in the order they were queued, each with its record as it is now.
+  rpc ListSearchChanges(ListSearchChangesRequest) returns (ListSearchChangesResponse);
+  // Takes indexed changes off the queue.
+  rpc AckSearchChanges(AckSearchChangesRequest) returns (AckSearchChangesResponse);
+  // Queues a change for every record, to fill a new index.
+  rpc QueueSearchReindex(QueueSearchReindexRequest) returns (QueueSearchReindexResponse);
+}
+
+// The kinds of record the search finds.
+enum RecordType {
+  RECORD_TYPE_UNSPECIFIED = 0;
+  RECORD_TYPE_POST = 1;
+  RECORD_TYPE_COMMENT = 2;
+  RECORD_TYPE_USER = 3;
+}
+
+// A record as the index keeps it: what is searched, and what the results are filtered on. A user's email is never
+// part of it.
+message SearchDocument {
+  RecordType type = 1;
+  string id = 2;
+  // Who wrote it: posts and comments.
+  string author_id = 3;
+  // The post a comment is on.
+  string post_id = 4;
+  google.protobuf.Timestamp create_time = 5;
+  // Whether only owner_id may find it: a draft, or a comment on a draft.
+  bool draft = 6;
+  // The user who may find it while it is a draft: the post's author.
+  string owner_id = 7;
+  // A post's title and body.
+  string title = 8;
+  string body = 9;
+  // A comment's text.
+  string text = 10;
+  // A user's name.
+  string name = 11;
+}
+
+message SearchChange {
+  // The change's place in the queue.
+  int64 sequence = 1;
+  string id = 2;
+  // The record as it is now; none once it is deleted.
+  SearchDocument document = 3;
+}
+
+message ListSearchChangesRequest {
+  // At most this many changes: 1 to 1000 (100 by default).
+  int32 page_size = 1;
+}
+
+message ListSearchChangesResponse {
+  repeated SearchChange changes = 1;
+}
+
+message AckSearchChangesRequest {
+  // The sequences of the changes that were indexed.
+  repeated int64 sequences = 1;
+}
+
+message AckSearchChangesResponse {}
+
+message QueueSearchReindexRequest {}
+
+message QueueSearchReindexResponse {
+  // The sequence of the last change queued, 0 when there is no record: the index has every record once the queue is
+  // past it.
+  int64 last_sequence = 1;
+}
+
+// How results are ordered.
+enum SearchSort {
+  // The most relevant first, then the newest.
+  SEARCH_SORT_UNSPECIFIED = 0;
+  SEARCH_SORT_RELEVANCE = 1;
+  SEARCH_SORT_NEWEST = 2;
+}
+
+message SearchRequest {
+  // Words to find, with typos forgiven; "an exact phrase", -excluded, either|or, prefix*. At most 200 characters.
+  string query = 1;
+  // Only records of these types; every type when empty.
+  repeated RecordType types = 2;
+  // Only posts and comments by this user.
+  string author_id = 3;
+  // Only records created at or after from, and before to.
+  google.protobuf.Timestamp from = 4;
+  google.protobuf.Timestamp to = 5;
+  SearchSort sort = 6;
+  // At most this many results: 1 to 50 (20 by default).
+  int32 page_size = 7;
+  // The results after this cursor (a previous result's cursor).
+  string page_token = 8;
+  // The user searching, who also finds their drafts and the comments on them; empty for a visitor.
+  string viewer_id = 9;
+}
+
+// A part of a field's text, which the query matched or not.
+message HighlightPart {
+  string text = 1;
+  bool match = 2;
+}
+
+// The text of a field around what the query matched.
+message Highlight {
+  // title, body, text or name.
+  string field = 1;
+  repeated HighlightPart parts = 2;
+}
+
+message SearchHit {
+  RecordType type = 1;
+  string id = 2;
+  // How well the record matches the query, whatever the sort: higher is better.
+  float score = 3;
+  repeated Highlight highlights = 4;
+  // The page_token of the results after this one.
+  string cursor = 5;
+}
+
+message SearchResponse {
+  repeated SearchHit hits = 1;
+  // How many records the query finds in all.
+  int64 total_size = 2;
+  // The page_token of the next page; empty on the last.
+  string next_page_token = 3;
+}

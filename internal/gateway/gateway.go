@@ -16,6 +16,7 @@ import (
 	commentsv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/comments/v1"
 	mailerv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/mailer/v1"
 	postsv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/posts/v1"
+	searchv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/search/v1"
 	usersv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/users/v1"
 )
 
@@ -25,7 +26,9 @@ type Clients struct {
 	Posts    postsv1.PostServiceClient
 	Comments commentsv1.CommentServiceClient
 	Mailer   mailerv1.MailerServiceClient
-	// Health are the health clients of the microservices, by name (users, posts, ...), for the readiness probe.
+	Search   searchv1.SearchServiceClient
+	// Health are the health clients of the microservices, by name (users, posts, ...), for the readiness probe. Not
+	// search-svc's: the gateway serves everything else while search is down.
 	Health map[string]healthpb.HealthClient
 }
 
@@ -88,6 +91,7 @@ func New(config Config, logger *slog.Logger, client redis.UniversalClient, clien
 	g.registerUsers()
 	g.registerPosts()
 	g.registerComments()
+	g.registerSearch()
 	g.finishOpenAPI()
 
 	g.mux.HandleFunc("/", g.notFound)

@@ -27,6 +27,7 @@ const (
 	CodeMethodNotAllowed     ErrorCode = "METHOD_NOT_ALLOWED"
 	CodeNotFound             ErrorCode = "NOT_FOUND"
 	CodePayloadTooLarge      ErrorCode = "PAYLOAD_TOO_LARGE"
+	CodeServiceUnavailable   ErrorCode = "SERVICE_UNAVAILABLE"
 	CodeTooManyRequests      ErrorCode = "TOO_MANY_REQUESTS"
 	CodeUnauthenticated      ErrorCode = "UNAUTHENTICATED"
 	CodeUnsupportedMediaType ErrorCode = "UNSUPPORTED_MEDIA_TYPE"
@@ -34,7 +35,8 @@ const (
 
 var errorCodes = []ErrorCode{
 	CodeBadRequest, CodeBadUserInput, CodeConflict, CodeForbidden, CodeInternalServerError, CodeMethodNotAllowed,
-	CodeNotFound, CodePayloadTooLarge, CodeTooManyRequests, CodeUnauthenticated, CodeUnsupportedMediaType,
+	CodeNotFound, CodePayloadTooLarge, CodeServiceUnavailable, CodeTooManyRequests, CodeUnauthenticated,
+	CodeUnsupportedMediaType,
 }
 
 // Schema names the ErrorCode enum in the OpenAPI document.
@@ -69,6 +71,7 @@ var httpStatuses = map[ErrorCode]int{
 	CodeMethodNotAllowed:     http.StatusMethodNotAllowed,
 	CodeNotFound:             http.StatusNotFound,
 	CodePayloadTooLarge:      http.StatusRequestEntityTooLarge,
+	CodeServiceUnavailable:   http.StatusServiceUnavailable,
 	CodeTooManyRequests:      http.StatusTooManyRequests,
 	CodeUnauthenticated:      http.StatusUnauthorized,
 	CodeUnsupportedMediaType: http.StatusUnsupportedMediaType,
@@ -97,6 +100,7 @@ const (
 	MsgPostNotFound         = "Post not found."
 	MsgRecordNotFound       = "Record not found."
 	MsgResetPasswordFailed  = "Error resetting password. Kindly check your passwords."
+	MsgSearchUnavailable    = "Search is unavailable right now. Try again in a moment."
 	MsgTooManyAttempts      = "Too many attempts. Try again later."
 	MsgUnauthenticated      = "Unauthorized"
 	MsgUnexpected           = "Unexpected error."
@@ -216,10 +220,11 @@ var grpcCodes = map[codes.Code]ErrorCode{
 	codes.Aborted:            CodeConflict,
 }
 
-// clientError is what clients see of an error they caused, or nil for any other error.
+// clientError is what clients see of an error they caused, or of a part of the API that is down for a while
+// (SERVICE_UNAVAILABLE, with a message written for them), or nil for any other error.
 func clientError(err error) *Error {
 	var apiErr *Error
-	if errors.As(err, &apiErr) && apiErr.StatusCode < http.StatusInternalServerError {
+	if errors.As(err, &apiErr) && (apiErr.StatusCode < http.StatusInternalServerError || apiErr.Code == CodeServiceUnavailable) {
 		return apiErr
 	}
 

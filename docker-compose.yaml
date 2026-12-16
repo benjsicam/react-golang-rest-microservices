@@ -208,6 +208,78 @@ services:
       start_period: 15s
     restart: "on-failure"
 
+  # Search: keeps the OpenSearch index up to date with the users, posts and comments services (their search feeds),
+  # and searches it. The gateway starts without it: only searches fail while it or OpenSearch is down.
+  search-svc:
+    image: "search-svc:dev"
+    container_name: "search-svc"
+    build:
+      context: "."
+      args:
+        SERVICE: "search-svc"
+    networks:
+      - "frontend"
+      - "observability"
+      - "searchdomain"
+    expose:
+      - "50051"
+    depends_on:
+      opensearch:
+        condition: service_healthy
+      comments-svc:
+        condition: service_healthy
+      posts-svc:
+        condition: service_healthy
+      users-svc:
+        condition: service_healthy
+    environment:
+      <<: *otel-env
+      APP_ENV: "test"
+      GRPC_HOST: "0.0.0.0"
+      GRPC_PORT: "50051"
+      OPENSEARCH_URL: "http://opensearch:9200"
+      SEARCH_INDEX: "blog-search"
+      COMMENTS_SVC_URL: "comments-svc:50051"
+      POSTS_SVC_URL: "posts-svc:50051"
+      USERS_SVC_URL: "users-svc:50051"
+    healthcheck:
+      test: ["CMD", "/service", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: "on-failure"
+
+  # One OpenSearch node, without the security plugin: it is reachable from search-svc only (searchdomain).
+  opensearch:
+    image: "opensearchproject/opensearch:3.10.1"
+    container_name: "opensearch"
+    networks:
+      - "searchdomain"
+    environment:
+      discovery.type: "single-node"
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - "searchdata:/usr/share/opensearch/data"
+    expose:
+      - "9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+    restart: "on-failure"
+
   mailpit:
     image: "axllent/mailpit:v1.35"
     container_name: "mailpit"
@@ -241,6 +313,8 @@ services:
         condition: service_healthy
       mailer-svc:
         condition: service_healthy
+      search-svc:
+        condition: service_started
     environment:
       <<: *otel-env
       APP_ENV: "test"
@@ -253,6 +327,7 @@ services:
       POSTS_SVC_URL: "posts-svc:50051"
       USERS_SVC_URL: "users-svc:50051"
       MAILER_SVC_URL: "mailer-svc:50051"
+      SEARCH_SVC_URL: "search-svc:50051"
       # The page of the web app where a password reset link leads (the token is added as ?token=)
       PASSWORD_RESET_URL: "http://localhost:8080/reset-password"
       REDIS_HOST: "cache"
@@ -462,9 +537,11 @@ networks:
   postsdomain:
   usersdomain:
   mailerdomain:
+  searchdomain:
 
 volumes:
   cachedata:
   commentsdata:
   postsdata:
   usersdata:
+  searchdata:

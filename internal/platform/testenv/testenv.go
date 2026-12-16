@@ -1,5 +1,6 @@
-// Package testenv starts what the integration tests run against: PostgreSQL and Redis in containers
-// (testcontainers), or the servers that TEST_DATABASE_URL and TEST_REDIS_ADDR name, and gRPC servers in memory.
+// Package testenv starts what the integration tests run against: PostgreSQL, Redis and OpenSearch in containers
+// (testcontainers), or the servers that TEST_DATABASE_URL, TEST_REDIS_ADDR and TEST_OPENSEARCH_URL name, and gRPC
+// servers in memory.
 package testenv
 
 import (
@@ -9,6 +10,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
+	tcopensearch "github.com/testcontainers/testcontainers-go/modules/opensearch"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
 	"google.golang.org/grpc"
@@ -30,8 +33,9 @@ import (
 
 // Images are the images the containers run, as in docker-compose.yaml.
 const (
-	PostgresImage = "postgres:18-alpine"
-	RedisImage    = "redis:8-alpine"
+	PostgresImage   = "postgres:18-alpine"
+	RedisImage      = "redis:8-alpine"
+	OpenSearchImage = "opensearchproject/opensearch:3.10.1"
 )
 
 // PostgresURL is the URL of a PostgreSQL server for the tests: TEST_DATABASE_URL, or a container that lives as
@@ -79,6 +83,41 @@ func RedisClient(t *testing.T) *redis.Client {
 	t.Cleanup(func() { _ = client.Close() })
 
 	return client
+}
+
+// openSearch is the OpenSearch container that the tests of a package share: it takes half a minute to start.
+var openSearch struct {
+	once sync.Once
+	url  string
+	err  error
+}
+
+// OpenSearchURL is the URL of an OpenSearch cluster for the tests: TEST_OPENSEARCH_URL, or a single node in a
+// container that the package's tests share, removed when they end (by testcontainers' reaper). Tests name their
+// indices after themselves, so that they do not see each other's.
+func OpenSearchURL(t *testing.T) string {
+	t.Helper()
+
+	if url := os.Getenv("TEST_OPENSEARCH_URL"); url != "" {
+		return url
+	}
+
+	openSearch.once.Do(func() {
+		ctx := context.Background()
+
+		container, err := tcopensearch.Run(ctx, OpenSearchImage, testcontainers.WithEnv(map[string]string{"OPENSEARCH_JAVA_OPTS": "-Xms512m -Xmx512m"}))
+		if err != nil {
+			openSearch.err = err
+
+			return
+		}
+
+		openSearch.url, openSearch.err = container.Address(ctx)
+	})
+
+	require.NoError(t, openSearch.err)
+
+	return openSearch.url
 }
 
 // Database is a migrated schema of its own (so that tests do not see each other's records) and a Redis, for a

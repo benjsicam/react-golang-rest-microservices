@@ -1,6 +1,6 @@
 # Go REST microservices blog
 
-Go: a huma v2 REST gateway and gRPC microservices (users, posts, comments, mailer) in one module, pgx and PostgreSQL behind PgBouncer, goose migrations, Redis, a React web app. The API is REST (OpenAPI, huma).
+Go: a huma v2 REST gateway and gRPC microservices (users, posts, comments, search, mailer) in one module, pgx and PostgreSQL behind PgBouncer, goose migrations, Redis, OpenSearch, a React web app. The API is REST (OpenAPI, huma).
 
 This repository is one of four implementations of the same blog, with `react-nestjs-rest-microservices`, `react-nestjs-graphql-microservices` and `react-golang-graphql-microservices`. They keep the same behaviour,
 limits and conventions, listed below. When you change one of them here, make the same change in the other three, or say why not.
@@ -11,13 +11,14 @@ limits and conventions, listed below. When you change one of them here, make the
 - `internal/gateway`: the REST gateway: `handlers_*.go`, `auth.go`, `errors.go` (error codes and messages), `limits.go` (input limits), the comment visibility filters in `handlers_comments.go` and `handlers_posts.go`
 - `internal/platform`: what every service shares: `logging`, `telemetry`, `store`, `query`, `entitycache`, `grpcserver`, `grpcclient`, `health`
 - `internal/mailer`: the mailer: `templates/*.html` and `templates/*.txt`
+- `internal/search`: search-svc: the OpenSearch index (`index.json`, aliases), the indexer and the queries; `internal/platform/searchfeed`: the change feeds users, posts and comments serve it
 - `proto`, `gen`: the .proto files (buf) and the Go code generated from them (`make proto`)
 - `web-app`: React app; `src/app/limits.constants.ts` mirrors the gateway's limits
 
 ## Commands
 
 - `make test`: unit tests with the race detector
-- `make test-integration`: every test, against PostgreSQL and Redis in Docker (Testcontainers); `internal/gateway/gateway_integration_test.go` covers every endpoint
+- `make test-integration`: every test, against PostgreSQL, Redis and OpenSearch in Docker (Testcontainers; `TEST_OPENSEARCH_URL` to use your own); `internal/gateway/gateway_integration_test.go` covers every endpoint
 - `make lint`, `make fmt`, `make vuln`: golangci-lint (`.golangci.yml`), buf lint and the web app's ESLint; formatting; govulncheck
 - `make proto`, `make openapi`: regenerate the gRPC code, or the OpenAPI document and the web app's API types (CI fails when they are stale)
 - `make docker-start`: the whole stack in Docker Compose
@@ -39,6 +40,7 @@ The gateway refuses a longer value with `BAD_USER_INPUT`, and the web app's form
 | post title | 1 to 200 characters |
 | post body | at most 20000 characters |
 | comment | 1 to 2000 characters |
+| search query | 1 to 200 characters |
 
 ### Drafts and their comments
 
@@ -57,6 +59,23 @@ The gateway refuses a longer value with `BAD_USER_INPUT`, and the web app's form
 - Deleting an account deletes the comments on the user's posts, the user's comments, the user's posts, then the user;
   then it clears the auth cookies and revokes every session.
 - A cascade step that fails after the main delete is logged with the ids, not returned to the client.
+
+### Search
+
+- One search operation (`GET /search` in the REST APIs, the `search` query in the GraphQL ones) over posts, comments and
+  users, answered by search-svc from OpenSearch: an index versioned by its mapping (`blog-search-v<n>`) behind a read
+  alias and a write alias, filled again and swapped in at once when the mapping changes.
+- Users are found by name only: emails are never indexed.
+- Every document carries `draft` and `owner` (a post: unpublished, its author; a comment: its post's `postDraft` and
+  `postAuthor`), and a search matches drafts only for their owner. The gateway checks each record it returns again.
+- users-svc, posts-svc and comments-svc record every change to a searchable field in a `search_outbox` table, from a
+  trigger, in the change's own transaction, and serve it as a feed (`SearchFeedService`). search-svc indexes each change
+  with its sequence as an external version and acknowledges only what it indexed, so no change is lost or applied out of
+  order.
+- Searches are rate limited per client address (120 a minute). While OpenSearch is down only search fails
+  (`SERVICE_UNAVAILABLE`), and the gateway's readiness leaves search-svc out.
+- Each OpenSearch request is a client span named after its operation and index, never with the query's text; the feeds'
+  polls are not traced.
 
 ### Errors
 
