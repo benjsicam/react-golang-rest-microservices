@@ -312,6 +312,31 @@ func TestSearchFillsANewIndexVersionAndSwapsToIt(t *testing.T) {
 	b.eventually(t, &searchv1.SearchRequest{Query: "engines", Sort: searchv1.SearchSort_SEARCH_SORT_NEWEST}, []string{key(difference, post), key(guide, post)})
 }
 
+// A first fill that stopped before every feed queued its records (a service down at startup, search-svc restarted) left
+// the read alias on the new version already; the next start fills it again, since it was never marked filled.
+func TestSearchFinishesAFillThatStopped(t *testing.T) {
+	url := testenv.OpenSearchURL(t)
+	b := setup(t, url)
+
+	ada := b.user(t, "Ada Lovelace")
+	guide := b.post(t, ada, "Analytical engines", "Notes on the engine.", true)
+
+	ctx := context.Background()
+	require.NoError(t, b.index.OpenSearch.create(ctx, b.index.Name, definition))
+	require.NoError(t, b.index.OpenSearch.updateAliases(ctx, append(moveAlias(b.index.Alias, nil, b.index.Name), moveAlias(b.index.WriteAlias, nil, b.index.Name)...)...))
+
+	b.run()
+
+	b.eventually(t, &searchv1.SearchRequest{Query: "analytical"}, []string{key(guide, post)})
+	b.eventually(t, &searchv1.SearchRequest{Query: "lovelace"}, []string{key(ada, user)})
+
+	assert.Eventually(t, func() bool {
+		filled, err := b.index.OpenSearch.filled(ctx, b.index.Name)
+
+		return err == nil && filled
+	}, 10*time.Second, 50*time.Millisecond, "the version is marked filled once every record is in")
+}
+
 func TestSearchIsUnavailableWithoutOpenSearch(t *testing.T) {
 	openSearch, err := NewOpenSearch(OpenSearchConfig{URL: "http://127.0.0.1:1"})
 	require.NoError(t, err)

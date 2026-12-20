@@ -47,9 +47,10 @@ func NewIndex(openSearch *OpenSearch, prefix string, logger *slog.Logger) *Index
 }
 
 // Prepare creates the current version if it does not exist, and points the write alias to it. It returns whether the
-// version is to be filled, because the read alias is not on it yet: then every record is queued again (see Indexer),
-// and the read alias moves to it once they are all indexed (Promote). With no previous version to serve meanwhile,
-// the read alias moves to it at once, and searches find more records as it fills.
+// version is to be filled, because it has not been filled yet: then every record is queued again (see Indexer), and
+// the read alias moves to it once they are all indexed (Promote, which marks it filled). With no previous version to
+// serve meanwhile, the read alias moves to it at once, and searches find more records as it fills. A fill that
+// stopped before every feed queued its records (a service down, search-svc restarted) starts over.
 func (i *Index) Prepare(ctx context.Context) (bool, error) {
 	exists, err := i.OpenSearch.exists(ctx, i.Name)
 	if err != nil {
@@ -75,13 +76,18 @@ func (i *Index) Prepare(ctx context.Context) (bool, error) {
 		}
 	}
 
+	filled, err := i.OpenSearch.filled(ctx, i.Name)
+	if err != nil {
+		return false, err
+	}
+
 	reading, err := i.OpenSearch.aliased(ctx, i.Alias)
 	if err != nil {
 		return false, err
 	}
 
 	switch {
-	case slices.Contains(reading, i.Name):
+	case filled && slices.Contains(reading, i.Name):
 		return false, nil
 	case len(reading) == 0:
 		return true, i.OpenSearch.updateAliases(ctx, moveAlias(i.Alias, nil, i.Name)...)
@@ -90,22 +96,26 @@ func (i *Index) Prepare(ctx context.Context) (bool, error) {
 	}
 }
 
-// Promote moves the read alias to the current version, once it has every record, and deletes the versions it leaves.
+// Promote moves the read alias to the current version, once it has every record, marks the version filled, and
+// deletes the versions it leaves.
 func (i *Index) Promote(ctx context.Context) error {
 	reading, err := i.OpenSearch.aliased(ctx, i.Alias)
 	if err != nil {
 		return err
 	}
 
-	if slices.Equal(reading, []string{i.Name}) {
-		return nil
+	if !slices.Equal(reading, []string{i.Name}) {
+		if err := i.OpenSearch.updateAliases(ctx, moveAlias(i.Alias, reading, i.Name)...); err != nil {
+			return err
+		}
+
+		i.logger.InfoContext(ctx, "Searches use the new search index", slog.String("index", i.Name))
 	}
 
-	if err := i.OpenSearch.updateAliases(ctx, moveAlias(i.Alias, reading, i.Name)...); err != nil {
+	// Last: should it fail, the fill starts over, which changes nothing but the time it takes
+	if err := i.OpenSearch.markFilled(ctx, i.Name); err != nil {
 		return err
 	}
-
-	i.logger.InfoContext(ctx, "Searches use the new search index", slog.String("index", i.Name))
 
 	for _, old := range reading {
 		if old == i.Name {

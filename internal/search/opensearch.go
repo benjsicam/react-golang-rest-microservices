@@ -319,6 +319,29 @@ func (o *OpenSearch) create(ctx context.Context, index string, definition json.R
 	return err
 }
 
+// filled is whether an index has every record: whether markFilled marked it.
+func (o *OpenSearch) filled(ctx context.Context, index string) (bool, error) {
+	var result map[string]struct {
+		Mappings struct {
+			Meta struct {
+				Filled bool `json:"filled"`
+			} `json:"_meta"`
+		} `json:"mappings"`
+	}
+
+	if err := o.do(ctx, "indices.get_mapping", index, http.MethodGet, "/"+url.PathEscape(index)+"/_mapping", nil, &result); err != nil {
+		return false, err
+	}
+
+	return result[index].Mappings.Meta.Filled, nil
+}
+
+// markFilled marks an index as having every record, in its mapping's metadata, so that it survives restarts of
+// search-svc: until then, each start fills it again.
+func (o *OpenSearch) markFilled(ctx context.Context, index string) error {
+	return o.do(ctx, "indices.put_mapping", index, http.MethodPut, "/"+url.PathEscape(index)+"/_mapping", map[string]any{"_meta": map[string]any{"filled": true}}, nil)
+}
+
 // aliased are the indices an alias points to: none when it does not exist.
 func (o *OpenSearch) aliased(ctx context.Context, alias string) ([]string, error) {
 	result := map[string]json.RawMessage{}
