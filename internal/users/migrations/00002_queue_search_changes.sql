@@ -1,6 +1,6 @@
 -- The changes to users that the search index has yet to take. A trigger queues the id of every user who signs up, is
--- deleted, or changes their name (the index keeps no email), in the change's own transaction, so that no change can be
--- lost on its way to the index. search-svc reads the queue (ListSearchChanges) and takes off it what it indexed
+-- deleted, or has their name or creation time changed (the two fields the index keeps of a user: never the email), in
+-- the change's own transaction, so that no change can be lost on its way to the index. search-svc reads the queue (ListSearchChanges) and takes off it what it indexed
 -- (AckSearchChanges); a new index queues every user (QueueSearchReindex). The trigger writes to the outbox of its
 -- table's schema, since queries name their schema rather than rely on search_path.
 
