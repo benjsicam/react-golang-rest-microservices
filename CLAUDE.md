@@ -95,6 +95,8 @@ The gateway refuses a longer value with `BAD_USER_INPUT`, and the web app's form
   per account too, with the same answer whether or not the account exists. Failed logins count per account and client
   address (10 in 15 minutes) and per account (100), reserved before the check and cleared by a successful login, so
   that someone else's wrong passwords do not lock the owner out.
+- A user's email is theirs alone: everyone else sees their name and profile without it (`PublicUser` in the REST APIs,
+  a null `email` in the GraphQL ones).
 - Mail: one plain recipient per message, only the fields a template declares, `http(s)` links only, and a plain text
   alternative with every HTML mail.
 
