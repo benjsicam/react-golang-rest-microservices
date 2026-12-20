@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { act, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import { ERROR_CODES } from '../api/errors'
@@ -87,6 +87,23 @@ describe('search', () => {
     await screen.findByText('Nothing matches “go”. Try other words, or fewer of them.')
     expect(router.state.location.search).toBe('?q=go&type=post%2Cuser&sort=newest')
     expect(callsOf('search').at(-1)).toEqual({ q: 'go', type: ['post', 'user'], sort: 'newest', first: 10 })
+  })
+
+  it('shows the words of the search that Back brings', async () => {
+    mockApi({ search: () => ok(results([])) })
+    const { user, router } = renderApp('/search?q=first')
+    const searchbox = () => screen.getByRole('searchbox', { name: 'Search posts, comments and people' })
+
+    await screen.findByText('Nothing matches “first”. Try other words, or fewer of them.')
+    await user.clear(searchbox())
+    await user.type(searchbox(), 'second')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByText('Nothing matches “second”. Try other words, or fewer of them.')
+
+    await act(() => router.navigate(-1))
+
+    expect(await screen.findByText('Nothing matches “first”. Try other words, or fewer of them.')).toBeInTheDocument()
+    expect(searchbox()).toHaveValue('first')
   })
 
   it('keeps a query within the gateway’s limit', () => {

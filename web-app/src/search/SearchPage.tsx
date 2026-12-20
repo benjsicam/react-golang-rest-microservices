@@ -37,23 +37,49 @@ const paramsOf = ({ q, types, sort }: SearchFilters): Record<string, string> => 
 
 const total = (count: number): string => (count === 1 ? '1 result' : `${count.toLocaleString()} results`)
 
-/** Searches posts, comments and people by name, as the user types it: words, "a phrase", -left out. */
+/** The words of a search, as the user edits them until they submit the form. */
+const SearchForm = ({ q, onSearch }: { q: string; onSearch: (q: string) => void }) => {
+  const inputId = useId()
+  const [text, setText] = useState(q)
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    onSearch(text.trim())
+  }
+
+  return (
+    <form className="search search--wide" role="search" onSubmit={submit}>
+      <label className="visually-hidden" htmlFor={inputId}>
+        Search posts, comments and people
+      </label>
+      <input
+        id={inputId}
+        className="field__input"
+        type="search"
+        placeholder="Search posts, comments and people"
+        maxLength={SEARCH_MAX_LENGTH}
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+      />
+      <Button type="submit">Search</Button>
+    </form>
+  )
+}
+
+/**
+ * Searches posts, comments and people by name when the form is submitted or a filter changes: words (with typos
+ * forgiven, the last one as the start of a word), "a phrase", -left out. The address holds the search, so that Back
+ * and Forward go through the searches made.
+ */
 export const SearchPage = () => {
   const [searchParams, setSearchParams] = useSearchParams()
   const filters = filtersOf(searchParams)
-  const [text, setText] = useState(filters.q)
-  const inputId = useId()
   const sortId = useId()
   const results = useInfiniteQuery(searchQuery(filters))
 
   useDocumentTitle(filters.q ? `Search: ${filters.q}` : 'Search')
 
   const apply = (change: Partial<SearchFilters>) => setSearchParams(paramsOf({ ...filters, ...change }))
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault()
-    apply({ q: text.trim() })
-  }
 
   const toggle = (type: SearchType) => apply({ types: filters.types.includes(type) ? filters.types.filter((other) => other !== type) : [...filters.types, type] })
 
@@ -63,21 +89,8 @@ export const SearchPage = () => {
     <section>
       <header className="page-header page-header--stacked">
         <h1 className="page-title">Search</h1>
-        <form className="search search--wide" role="search" onSubmit={submit}>
-          <label className="visually-hidden" htmlFor={inputId}>
-            Search posts, comments and people
-          </label>
-          <input
-            id={inputId}
-            className="field__input"
-            type="search"
-            placeholder="Search posts, comments and people"
-            maxLength={SEARCH_MAX_LENGTH}
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-          />
-          <Button type="submit">Search</Button>
-        </form>
+        {/* A new form for each search in the address, so that it shows the words of the one that Back or Forward brings */}
+        <SearchForm key={filters.q} q={filters.q} onSearch={(q) => apply({ q })} />
         <div className="search-filters">
           <fieldset className="search-filters__types">
             <legend className="visually-hidden">Only</legend>
