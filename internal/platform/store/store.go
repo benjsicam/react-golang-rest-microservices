@@ -109,6 +109,9 @@ func (t *Table[T]) load(ctx context.Context, values []string) ([]T, error) {
 		" WHERE "+query.Alias+".id = ANY($1::uuid[]) ORDER BY "+query.Alias+".id", valid)
 }
 
+// Load reads the records of these ids that exist from the database, in id order, never from the cache.
+func (t *Table[T]) Load(ctx context.Context, ids []string) ([]T, error) { return t.load(ctx, ids) }
+
 // Get is the record of id, from the cache when it holds it. ok is false when there is none.
 func (t *Table[T]) Get(ctx context.Context, id string) (T, bool, error) {
 	return t.Cache.Get(ctx, id, func(ctx context.Context, id string) (T, bool, error) {

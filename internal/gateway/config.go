@@ -40,6 +40,7 @@ type Config struct {
 	PostsServiceURL    string `env:"POSTS_SVC_URL,required,notEmpty"`
 	CommentsServiceURL string `env:"COMMENTS_SVC_URL,required,notEmpty"`
 	MailerServiceURL   string `env:"MAILER_SVC_URL,required,notEmpty"`
+	SearchServiceURL   string `env:"SEARCH_SVC_URL,required,notEmpty"`
 }
 
 // GRPCTimeout is how long a call to a microservice may take; zero for the default.

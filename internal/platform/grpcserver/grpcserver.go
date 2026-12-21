@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/reflection"
 	"google.golang.org/grpc/status"
 
+	searchv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/search/v1"
 	"github.com/benjsicam/react-golang-rest-microservices/internal/platform/health"
 	"github.com/benjsicam/react-golang-rest-microservices/internal/platform/logging"
 	"github.com/benjsicam/react-golang-rest-microservices/internal/platform/rpcerr"
@@ -56,9 +57,9 @@ type Options struct {
 // New is a gRPC server with the services' interceptors and the health service. register adds the service's own.
 func New(options Options, register func(*grpc.Server)) *grpc.Server {
 	server := grpc.NewServer(
-		// A span per call, joined to the caller's trace (W3C Trace Context in the metadata). Health checks, which the
-		// kubelet and the gateway's readiness probe make every few seconds, would drown the traces that matter.
-		grpc.StatsHandler(otelgrpc.NewServerHandler(otelgrpc.WithFilter(filters.Not(filters.HealthCheck())))),
+		// A span per call, joined to the caller's trace (W3C Trace Context in the metadata), but for the background
+		// calls (see Traced).
+		grpc.StatsHandler(otelgrpc.NewServerHandler(otelgrpc.WithFilter(Traced))),
 		grpc.ChainUnaryInterceptor(unaryInterceptor(options.Logger)),
 		grpc.ChainStreamInterceptor(streamInterceptor(options.Logger)),
 		// Clients reconnect every few minutes, so that the replicas an autoscaler adds get a share of the calls of
@@ -138,7 +139,17 @@ func recovered(ctx context.Context, logger *slog.Logger, method string, err *err
 	}
 }
 
-// finish turns err into a status, and logs the call: at "debug" for health checks, "warn" for the caller's mistakes
+// Traced is whether a call gets a span: not the calls that come every few seconds whatever users do, health checks
+// (the kubelet's, the gateway's readiness probe) and search-svc reading the search feed, which would drown the traces
+// that matter. search-svc traces the feed's changes it indexes itself.
+var Traced = filters.Not(filters.Any(filters.HealthCheck(), filters.FullMethodName(searchv1.SearchFeedService_ListSearchChanges_FullMethodName)))
+
+// isBackground is whether a method is one of those that Traced leaves out.
+func isBackground(method string) bool {
+	return strings.HasPrefix(method, "/grpc.health.v1.") || method == searchv1.SearchFeedService_ListSearchChanges_FullMethodName
+}
+
+// finish turns err into a status, and logs the call: at "debug" for health checks and search feed reads, "warn" for the caller's mistakes
 // and "error", with the original error, for anything else, which the call's span records too (the status the caller
 // gets hides it). Requests and responses are never logged: they hold personal data.
 func finish(ctx context.Context, logger *slog.Logger, method string, start time.Time, err error) error {
@@ -154,7 +165,7 @@ func finish(ctx context.Context, logger *slog.Logger, method string, start time.
 	level := slog.LevelInfo
 
 	switch {
-	case code == codes.OK && strings.HasPrefix(method, "/grpc.health.v1."):
+	case code == codes.OK && isBackground(method):
 		level = slog.LevelDebug
 	case code == codes.OK:
 	case rpcerr.IsClientError(code):

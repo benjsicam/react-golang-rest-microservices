@@ -18,6 +18,7 @@ const Navigation = () => {
       <NavLink to={ROUTES.HOME} end>
         Posts
       </NavLink>
+      <NavLink to={ROUTES.SEARCH}>Search</NavLink>
       {viewer ? (
         <>
           <NavLink to={ROUTES.NEW_POST}>Write</NavLink>

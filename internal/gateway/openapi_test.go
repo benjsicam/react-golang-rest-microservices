@@ -44,6 +44,6 @@ func TestOpenAPIDocumentsTheVisitorOperationsUnauthorizedAsAnInvalidSession(t *t
 		}
 	}
 
-	assert.Equal(t, 7, optional, "the operations open to visitors")
+	assert.Equal(t, 8, optional, "the operations open to visitors, search included")
 	assert.Positive(t, required)
 }

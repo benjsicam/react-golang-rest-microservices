@@ -32,6 +32,7 @@ func TestFromError(t *testing.T) {
 		{status.Error(codes.PermissionDenied, "no"), codes.PermissionDenied, "no"},
 		{&query.Error{Message: "Invalid cursor."}, codes.InvalidArgument, "Invalid cursor."},
 		{fmt.Errorf("guard: %w", entitycache.ErrUnavailable), codes.Unavailable, rpcerr.MsgServiceUnavailable},
+		{fmt.Errorf("%w: opensearch: connection refused", rpcerr.ErrUnavailable), codes.Unavailable, rpcerr.MsgServiceUnavailable},
 		{pgx.ErrNoRows, codes.NotFound, rpcerr.MsgRecordNotFound},
 		{context.Canceled, codes.Canceled, "context canceled"},
 		{context.DeadlineExceeded, codes.DeadlineExceeded, "context deadline exceeded"},

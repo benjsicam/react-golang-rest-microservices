@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # One image per service, all from this file: docker build --build-arg SERVICE=users-svc .
-# SERVICE is one of api-gateway, users-svc, posts-svc, comments-svc or mailer-svc.
+# SERVICE is one of api-gateway, users-svc, posts-svc, comments-svc, mailer-svc or search-svc.
 
 FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
 

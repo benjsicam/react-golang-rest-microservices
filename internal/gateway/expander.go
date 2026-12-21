@@ -44,6 +44,22 @@ type CommentExpandParams struct {
 // findByIDs looks up the records with these ids, each id once, with one batch call per maxIDsPerCall ids. It fails
 // with NOT_FOUND, as a lookup of one would, if any of them does not exist.
 func findByIDs[T interface{ GetId() string }](ctx context.Context, ids []string, batchGet func(context.Context, []string) ([]T, error)) (map[string]T, error) {
+	found, err := lookup(ctx, ids, batchGet)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, id := range ids {
+		if _, ok := found[id]; !ok {
+			return nil, notFoundError()
+		}
+	}
+
+	return found, nil
+}
+
+// lookup looks up the records with these ids that exist, each id once, with one batch call per maxIDsPerCall ids.
+func lookup[T interface{ GetId() string }](ctx context.Context, ids []string, batchGet func(context.Context, []string) ([]T, error)) (map[string]T, error) {
 	unique := make([]string, 0, len(ids))
 	for _, id := range ids {
 		if !slices.Contains(unique, id) {
@@ -64,10 +80,6 @@ func findByIDs[T interface{ GetId() string }](ctx context.Context, ids []string,
 		}
 	}
 
-	if len(found) < len(unique) {
-		return nil, notFoundError()
-	}
-
 	return found, nil
 }
 
@@ -79,20 +91,24 @@ type Expander struct {
 	posts postsv1.PostServiceClient
 }
 
-func (e *Expander) usersByID(ctx context.Context, ids []string) (map[string]*usersv1.User, error) {
-	return findByIDs(ctx, ids, func(ctx context.Context, ids []string) ([]*usersv1.User, error) {
-		response, err := e.users.BatchGetUsers(ctx, &usersv1.BatchGetUsersRequest{Ids: ids})
+func (e *Expander) batchGetUsers(ctx context.Context, ids []string) ([]*usersv1.User, error) {
+	response, err := e.users.BatchGetUsers(ctx, &usersv1.BatchGetUsersRequest{Ids: ids})
 
-		return response.GetUsers(), err
-	})
+	return response.GetUsers(), err
+}
+
+func (e *Expander) batchGetPosts(ctx context.Context, ids []string) ([]*postsv1.Post, error) {
+	response, err := e.posts.BatchGetPosts(ctx, &postsv1.BatchGetPostsRequest{Ids: ids})
+
+	return response.GetPosts(), err
+}
+
+func (e *Expander) usersByID(ctx context.Context, ids []string) (map[string]*usersv1.User, error) {
+	return findByIDs(ctx, ids, e.batchGetUsers)
 }
 
 func (e *Expander) postsByID(ctx context.Context, ids []string) (map[string]*postsv1.Post, error) {
-	return findByIDs(ctx, ids, func(ctx context.Context, ids []string) ([]*postsv1.Post, error) {
-		response, err := e.posts.BatchGetPosts(ctx, &postsv1.BatchGetPostsRequest{Ids: ids})
-
-		return response.GetPosts(), err
-	})
+	return findByIDs(ctx, ids, e.batchGetPosts)
 }
 
 // Posts are posts as the API answers them, with the related records of expand.

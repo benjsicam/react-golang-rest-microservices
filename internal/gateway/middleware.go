@@ -270,24 +270,26 @@ func withCSRF(next http.Handler) http.Handler {
 	})
 }
 
-// withListParams accepts comma-separated values (expand=author,post) for the list parameters, as well as repeated
-// ones (expand=author&expand=post).
+// withListParams accepts comma-separated values (expand=author,post, type=post,user) for the list parameters, as well
+// as repeated ones (expand=author&expand=post).
 func withListParams(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
 
-		if values, ok := query["expand"]; ok && slices.ContainsFunc(values, func(v string) bool { return strings.Contains(v, ",") }) {
-			var split []string
-			for _, value := range values {
-				for item := range strings.SplitSeq(value, ",") {
-					if item != "" {
-						split = append(split, item)
+		for _, name := range []string{"expand", "type"} {
+			if values, ok := query[name]; ok && slices.ContainsFunc(values, func(v string) bool { return strings.Contains(v, ",") }) {
+				var split []string
+				for _, value := range values {
+					for item := range strings.SplitSeq(value, ",") {
+						if item != "" {
+							split = append(split, item)
+						}
 					}
 				}
-			}
 
-			query["expand"] = split
-			r.URL.RawQuery = query.Encode()
+				query[name] = split
+				r.URL.RawQuery = query.Encode()
+			}
 		}
 
 		next.ServeHTTP(w, r)

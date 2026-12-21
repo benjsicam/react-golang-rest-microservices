@@ -608,3 +608,73 @@ h3 {
     font-size: var(--step-2);
   }
 }
+
+/* Search: what matched gets the highlighter stroke, for good */
+
+.search--wide {
+  max-width: none;
+  margin-top: var(--space-4);
+}
+
+.search-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  font-size: var(--step--1);
+}
+
+.search-filters__types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.search-filters__type {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.search-total {
+  margin: 0 0 var(--space-4);
+  color: var(--ink-muted);
+  font-size: var(--step--1);
+}
+
+.search-result__kind {
+  margin: 0 0 var(--space-1);
+  color: var(--ink-muted);
+  font-size: var(--step--1);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.search-result__kind a {
+  color: inherit;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.search-result__text {
+  margin: 0;
+  font-family: var(--font-text);
+  line-height: 1.65;
+}
+
+.search-result__text a {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+mark {
+  background: var(--highlight);
+  color: inherit;
+  border-radius: 2px;
+}

@@ -33,6 +33,10 @@ func NotFound() error { return status.Error(codes.NotFound, MsgRecordNotFound) }
 // InvalidArgument is the status of a request the caller got wrong.
 func InvalidArgument(message string) error { return status.Error(codes.InvalidArgument, message) }
 
+// ErrUnavailable marks the errors of a backend that is down or overloaded, other than the database and the cache
+// (OpenSearch, for search-svc): UNAVAILABLE, a failure the caller may retry. The error it wraps is logged.
+var ErrUnavailable = errors.New("backend unavailable")
+
 // clientCodes are the statuses of mistakes of the caller rather than the service: logged as warnings.
 var clientCodes = map[codes.Code]bool{
 	codes.Canceled:           true,
@@ -69,7 +73,7 @@ func FromError(err error) *status.Status {
 	switch {
 	case errors.As(err, &queryErr):
 		return status.New(codes.InvalidArgument, queryErr.Message)
-	case errors.Is(err, entitycache.ErrUnavailable):
+	case errors.Is(err, entitycache.ErrUnavailable), errors.Is(err, ErrUnavailable):
 		return status.New(codes.Unavailable, MsgServiceUnavailable)
 	case errors.Is(err, pgx.ErrNoRows):
 		return status.New(codes.NotFound, MsgRecordNotFound)

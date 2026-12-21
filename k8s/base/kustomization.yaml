@@ -19,6 +19,7 @@ resources:
   - posts-svc
   - comments-svc
   - mailer-svc
+  - search-svc
   - pgbouncer
   - otel-collector
 

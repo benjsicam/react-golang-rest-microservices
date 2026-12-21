@@ -1,0 +1,148 @@
+# search-svc: Keeps the OpenSearch index up to date with the users, posts and comments
+# services (it reads their search feeds), and searches it; I/O bound. Every replica reads the
+# feeds: indexing is versioned and idempotent, so they never undo each other, and a feed's
+# change leaves its queue only once indexed. OpenSearch is outside these manifests (see
+# k8s/README.md): the `opensearch` secret holds its address and credentials.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: search-svc
+spec:
+  # No `replicas`: the HorizontalPodAutoscaler owns the replica count, and a fixed
+  # value here would reset it on every `kubectl apply`.
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 0
+  template:
+    spec:
+      serviceAccountName: search-svc
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        # The `nonroot` user of the distroless image.
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: search-svc
+          matchLabelKeys:
+            - pod-template-hash
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: search-svc
+          matchLabelKeys:
+            - pod-template-hash
+      containers:
+        - name: search-svc
+          image: search-svc
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: grpc
+              containerPort: 50051
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: search-svc
+            # Tracing: the collector's address and the sampler (base/telemetry.env)
+            - configMapRef:
+                name: telemetry
+            - secretRef:
+                name: opensearch
+          env:
+            # A soft memory limit for the Go runtime: the container's memory limit (in bytes),
+            # so the garbage collector works harder before the limit instead of getting
+            # OOM-killed, and follows the VerticalPodAutoscaler. GOMAXPROCS already follows
+            # the CPU limit (Go 1.25+).
+            - name: GOMEMLIMIT
+              valueFrom:
+                resourceFieldRef:
+                  resource: limits.memory
+            # The pod that emits the spans, on every span (OpenTelemetry resource attributes),
+            # so a trace in Jaeger leads to the pod, node and namespace that served it
+            - name: K8S_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: K8S_POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: K8S_NAMESPACE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: K8S_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: "k8s.pod.name=$(K8S_POD_NAME),k8s.pod.uid=$(K8S_POD_UID),k8s.namespace.name=$(K8S_NAMESPACE_NAME),k8s.node.name=$(K8S_NODE_NAME),k8s.deployment.name=search-svc,k8s.container.name=search-svc"
+          resources:
+            # CPU: request only. HPA scales on CPU utilization of this request, and a
+            # CPU limit would only add throttling latency.
+            # Memory: limit == request; the VPA keeps that ratio when it resizes.
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              memory: 192Mi
+          resizePolicy:
+            - resourceName: cpu
+              restartPolicy: NotRequired
+            # GOMEMLIMIT is read at startup, so a memory resize needs a restart to take effect.
+            - resourceName: memory
+              restartPolicy: RestartContainer
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          startupProbe:
+            grpc:
+              port: 50051
+              service: liveness
+            periodSeconds: 2
+            # Up to 2 minutes to boot.
+            failureThreshold: 60
+          livenessProbe:
+            grpc:
+              port: 50051
+              service: liveness
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # Not ready while OpenSearch does not answer: searches would fail. The gateway stays
+          # ready, and answers searches with 503 meanwhile.
+          readinessProbe:
+            grpc:
+              port: 50051
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          lifecycle:
+            # Keep serving while endpoints and load balancers drop the pod.
+            preStop:
+              sleep:
+                seconds: 5
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

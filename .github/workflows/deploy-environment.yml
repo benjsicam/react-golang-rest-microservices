@@ -106,10 +106,11 @@ jobs:
           ENTITY_CACHE_ENV: ${{ secrets.ENTITY_CACHE_ENV }}
           JWT_ENV: ${{ secrets.JWT_ENV }}
           SMTP_ENV: ${{ secrets.SMTP_ENV }}
+          OPENSEARCH_ENV: ${{ secrets.OPENSEARCH_ENV }}
         run: |
           umask 077
           missing=0
-          for name in database cache entity-cache jwt smtp; do
+          for name in database cache entity-cache jwt smtp opensearch; do
             var="${name^^}"
             var="${var//-/_}_ENV"
             if [ -z "${!var}" ]; then
@@ -126,7 +127,7 @@ jobs:
           SHA: ${{ inputs.sha }}
         run: |
           registry="ghcr.io/${GITHUB_REPOSITORY,,}"
-          for image in web-app api-gateway users-svc posts-svc comments-svc mailer-svc; do
+          for image in web-app api-gateway users-svc posts-svc comments-svc mailer-svc search-svc; do
             kustomize edit set image "${image}=${registry}/${image}:${SHA}"
           done
 

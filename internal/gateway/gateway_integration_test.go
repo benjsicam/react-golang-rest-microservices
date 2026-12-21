@@ -13,12 +13,14 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,6 +30,7 @@ import (
 	commentsv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/comments/v1"
 	mailerv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/mailer/v1"
 	postsv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/posts/v1"
+	searchv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/search/v1"
 	usersv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/users/v1"
 	"github.com/benjsicam/react-golang-rest-microservices/internal/comments"
 	commentsmigrations "github.com/benjsicam/react-golang-rest-microservices/internal/comments/migrations"
@@ -36,6 +39,7 @@ import (
 	"github.com/benjsicam/react-golang-rest-microservices/internal/platform/testenv"
 	"github.com/benjsicam/react-golang-rest-microservices/internal/posts"
 	postsmigrations "github.com/benjsicam/react-golang-rest-microservices/internal/posts/migrations"
+	"github.com/benjsicam/react-golang-rest-microservices/internal/search"
 	"github.com/benjsicam/react-golang-rest-microservices/internal/users"
 	usersmigrations "github.com/benjsicam/react-golang-rest-microservices/internal/users/migrations"
 )
@@ -124,17 +128,53 @@ func newClient(t *testing.T, base string) *client {
 	return &client{t: t, base: base, http: &http.Client{Jar: jar, Timeout: 10 * time.Second}}
 }
 
-func setup(t *testing.T) (string, *outbox, *miniredis.Miniredis) {
+// setup serves the gateway, over every service, search-svc included, whose index is on the OpenSearch cluster at
+// openSearchURL.
+func setup(t *testing.T, openSearchURL string) (string, *outbox, *miniredis.Miniredis) {
 	t.Helper()
 
 	usersConn := testenv.Serve(t, func(server *grpc.Server) {
-		usersv1.RegisterUserServiceServer(server, users.NewServer(testenv.Database(t, usersmigrations.FS)))
+		database := testenv.Database(t, usersmigrations.FS)
+		usersv1.RegisterUserServiceServer(server, users.NewServer(database))
+		searchv1.RegisterSearchFeedServiceServer(server, users.NewSearchFeed(database))
 	})
 	postsConn := testenv.Serve(t, func(server *grpc.Server) {
-		postsv1.RegisterPostServiceServer(server, posts.NewServer(testenv.Database(t, postsmigrations.FS)))
+		database := testenv.Database(t, postsmigrations.FS)
+		postsv1.RegisterPostServiceServer(server, posts.NewServer(database))
+		searchv1.RegisterSearchFeedServiceServer(server, posts.NewSearchFeed(database))
 	})
 	commentsConn := testenv.Serve(t, func(server *grpc.Server) {
-		commentsv1.RegisterCommentServiceServer(server, comments.NewServer(testenv.Database(t, commentsmigrations.FS)))
+		database := testenv.Database(t, commentsmigrations.FS)
+		commentsv1.RegisterCommentServiceServer(server, comments.NewServer(database))
+		searchv1.RegisterSearchFeedServiceServer(server, comments.NewSearchFeed(database))
+	})
+
+	openSearch, err := search.NewOpenSearch(search.OpenSearchConfig{URL: openSearchURL})
+	require.NoError(t, err)
+
+	index := search.NewIndex(openSearch, "test-"+strings.ReplaceAll(uuid.NewString(), "-", ""), slog.New(slog.DiscardHandler))
+	indexer := search.NewIndexer(index, []search.Feed{
+		{Type: searchv1.RecordType_RECORD_TYPE_USER, Client: searchv1.NewSearchFeedServiceClient(usersConn)},
+		{Type: searchv1.RecordType_RECORD_TYPE_POST, Client: searchv1.NewSearchFeedServiceClient(postsConn)},
+		{Type: searchv1.RecordType_RECORD_TYPE_COMMENT, Client: searchv1.NewSearchFeedServiceClient(commentsConn)},
+	}, slog.New(slog.DiscardHandler), 50*time.Millisecond)
+
+	indexing, stopIndexing := context.WithCancel(context.Background())
+	indexed := make(chan struct{})
+
+	go func() {
+		defer close(indexed)
+
+		_ = indexer.Run(indexing)
+	}()
+
+	t.Cleanup(func() {
+		stopIndexing()
+		<-indexed
+	})
+
+	searchConn := testenv.Serve(t, func(server *grpc.Server) {
+		searchv1.RegisterSearchServiceServer(server, search.NewServer(index))
 	})
 
 	box := &outbox{}
@@ -161,6 +201,7 @@ func setup(t *testing.T) (string, *outbox, *miniredis.Miniredis) {
 		Posts:    postsv1.NewPostServiceClient(postsConn),
 		Comments: commentsv1.NewCommentServiceClient(commentsConn),
 		Mailer:   mailerv1.NewMailerServiceClient(mailerConn),
+		Search:   searchv1.NewSearchServiceClient(searchConn),
 		Health: map[string]healthpb.HealthClient{
 			"users": healthpb.NewHealthClient(usersConn), "posts": healthpb.NewHealthClient(postsConn),
 			"comments": healthpb.NewHealthClient(commentsConn), "mailer": healthpb.NewHealthClient(mailerConn),
@@ -191,7 +232,8 @@ func signup(t *testing.T, c *client, name, email string) string {
 }
 
 func TestGateway(t *testing.T) {
-	base, box, _ := setup(t)
+	// No OpenSearch: searches fail, and nothing else does
+	base, box, _ := setup(t, "http://127.0.0.1:1")
 	alice := newClient(t, base)
 	bob := newClient(t, base)
 	anonymous := newClient(t, base)
@@ -205,6 +247,13 @@ func TestGateway(t *testing.T) {
 		ready := anonymous.do(http.MethodGet, "/readyz", nil)
 		assert.Equal(t, http.StatusOK, ready.Status)
 		assert.Equal(t, map[string]any{"users": "SERVING", "posts": "SERVING", "comments": "SERVING", "mailer": "SERVING"}, ready.Body["services"])
+	})
+
+	t.Run("search without OpenSearch", func(t *testing.T) {
+		down := anonymous.do(http.MethodGet, "/search?q=anything", nil)
+		assert.Equal(t, http.StatusServiceUnavailable, down.Status)
+		assert.Equal(t, "SERVICE_UNAVAILABLE", down.Body["code"])
+		assert.Equal(t, gateway.MsgSearchUnavailable, down.Body["message"])
 	})
 
 	t.Run("signup", func(t *testing.T) {
@@ -555,5 +604,138 @@ func TestGateway(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, anonymous.do(http.MethodGet, "/posts/"+postID, nil).Status)
 		assert.Equal(t, http.StatusNotFound, bob.do(http.MethodGet, "/comments/"+onAlicesPost.Body["id"].(string), nil).Status)
 		assert.Equal(t, float64(0), anonymous.do(http.MethodGet, "/posts/count?where="+url.QueryEscape(`{"authorId":{"equals":"`+aliceID+`"}}`), nil).Body["count"])
+	})
+}
+
+// found are the types and ids of what a search finds, once the index has caught up with want.
+func found(t *testing.T, c *client, query string, want ...string) []any {
+	t.Helper()
+
+	var (
+		page response
+		got  []string
+	)
+
+	if !assert.Eventually(t, func() bool {
+		page = c.do(http.MethodGet, "/search?"+query, nil)
+		if page.Status != http.StatusOK {
+			return false
+		}
+
+		got = got[:0]
+		for _, result := range page.Body["data"].([]any) {
+			record := result.(map[string]any)
+			kind := record["type"].(string)
+			got = append(got, kind+":"+record[kind].(map[string]any)["id"].(string))
+		}
+
+		return slices.Equal(got, want)
+	}, 20*time.Second, 100*time.Millisecond) {
+		t.Fatalf("%s found %v (%d %v), want %v", query, got, page.Status, page.Body["message"], want)
+	}
+
+	return page.Body["data"].([]any)
+}
+
+func TestGatewaySearch(t *testing.T) {
+	base, _, store := setup(t, testenv.OpenSearchURL(t))
+
+	// Every client here is 127.0.0.1, and found searches until the index catches up
+	limit := gateway.RateLimits[gateway.SearchPerIP]
+	gateway.RateLimits[gateway.SearchPerIP] = gateway.RateLimit{Limit: 1 << 20, Window: time.Minute}
+
+	t.Cleanup(func() { gateway.RateLimits[gateway.SearchPerIP] = limit })
+	alice := newClient(t, base)
+	bob := newClient(t, base)
+	anonymous := newClient(t, base)
+
+	aliceID := signup(t, alice, "Alice Liddell", "alice@example.com")
+	bobID := signup(t, bob, "Bob Builder", "bob@example.com")
+
+	guide := alice.do(http.MethodPost, "/posts", map[string]any{"title": "Wonderland travel guide", "body": "Rabbit holes, tea parties and croquet.", "published": true})
+	require.Equal(t, http.StatusCreated, guide.Status, guide.Body)
+	guideID := guide.Body["id"].(string)
+
+	draft := alice.do(http.MethodPost, "/posts", map[string]any{"title": "Unfinished wonderland notes", "body": "", "published": false})
+	require.Equal(t, http.StatusCreated, draft.Status, draft.Body)
+	draftID := draft.Body["id"].(string)
+
+	comment := bob.do(http.MethodPost, "/comments", map[string]any{"text": "Which wonderland tea party is the best?", "postId": guideID})
+	require.Equal(t, http.StatusCreated, comment.Status, comment.Body)
+	commentID := comment.Body["id"].(string)
+
+	t.Run("finds posts, comments and users, with their authors and highlights", func(t *testing.T) {
+		results := found(t, anonymous, "q=wonderland&type=post,comment&sort=newest", "comment:"+commentID, "post:"+guideID)
+
+		first := results[0].(map[string]any)
+		assert.Equal(t, "Bob Builder", first["comment"].(map[string]any)["author"].(map[string]any)["name"])
+		assert.Equal(t, "Wonderland travel guide", first["comment"].(map[string]any)["post"].(map[string]any)["title"])
+		assert.Contains(t, first["highlights"], map[string]any{"field": "text", "parts": []any{
+			map[string]any{"text": "Which ", "match": false},
+			map[string]any{"text": "wonderland", "match": true},
+			map[string]any{"text": " tea party is the best?", "match": false},
+		}})
+
+		second := results[1].(map[string]any)
+		assert.Equal(t, "Alice Liddell", second["post"].(map[string]any)["author"].(map[string]any)["name"])
+
+		user := found(t, anonymous, "q=liddel", "user:"+aliceID)[0].(map[string]any)["user"].(map[string]any)
+		assert.NotContains(t, user, "email")
+		// Emails are not indexed: their domain finds nobody
+		found(t, anonymous, "q=example.com&type=user")
+	})
+
+	t.Run("finds drafts for their author only", func(t *testing.T) {
+		found(t, anonymous, "q=unfinished")
+		found(t, bob, "q=unfinished")
+		found(t, alice, "q=unfinished", "post:"+draftID)
+	})
+
+	t.Run("filters by author and pages", func(t *testing.T) {
+		found(t, anonymous, "q=wonderland&author="+bobID, "comment:"+commentID)
+
+		page := anonymous.do(http.MethodGet, "/search?q=wonderland&first=1", nil)
+		require.Equal(t, http.StatusOK, page.Status, page.Body)
+		assert.InDelta(t, 2, page.Body["totalCount"], 0, "the post and the comment, not the draft")
+		info := page.Body["pageInfo"].(map[string]any)
+		assert.Equal(t, true, info["hasNextPage"])
+
+		next := anonymous.do(http.MethodGet, "/search?q=wonderland&first=1&after="+url.QueryEscape(info["endCursor"].(string)), nil)
+		require.Equal(t, http.StatusOK, next.Status, next.Body)
+		assert.Equal(t, true, next.Body["pageInfo"].(map[string]any)["hasPreviousPage"])
+		assert.NotEqual(t, page.Body["data"], next.Body["data"])
+	})
+
+	t.Run("hides the comments of a post once it is unpublished", func(t *testing.T) {
+		unpublished := alice.do(http.MethodPatch, "/posts/"+guideID, map[string]any{"published": false})
+		require.Equal(t, http.StatusOK, unpublished.Status, unpublished.Body)
+
+		found(t, anonymous, "q=croquet")
+		found(t, bob, "q=party")
+		found(t, alice, "q=party&sort=newest", "comment:"+commentID, "post:"+guideID)
+	})
+
+	t.Run("refuses what is not a search", func(t *testing.T) {
+		for _, query := range []string{"", "q=", "q=" + strings.Repeat("a", gateway.MaxSearchLength+1), "q=go&first=51", "q=go&type=draft", "q=go&author=bob"} {
+			refused := anonymous.do(http.MethodGet, "/search?"+query, nil)
+			assert.Equal(t, http.StatusBadRequest, refused.Status, query)
+		}
+
+		blank := anonymous.do(http.MethodGet, "/search?q=%20%20", nil)
+		assert.Equal(t, "BAD_USER_INPUT", blank.Body["code"])
+
+		cursor := anonymous.do(http.MethodGet, "/search?q=go&after=nope", nil)
+		assert.Equal(t, "BAD_USER_INPUT", cursor.Body["code"])
+		assert.Equal(t, search.MsgInvalidCursor, cursor.Body["message"])
+	})
+
+	t.Run("limits searches per client address", func(t *testing.T) {
+		store.FlushAll()
+		gateway.RateLimits[gateway.SearchPerIP] = gateway.RateLimit{Limit: 1, Window: time.Minute}
+
+		assert.Equal(t, http.StatusOK, anonymous.do(http.MethodGet, "/search?q=go", nil).Status)
+
+		refused := anonymous.do(http.MethodGet, "/search?q=go", nil)
+		assert.Equal(t, http.StatusTooManyRequests, refused.Status)
 	})
 }

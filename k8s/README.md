@@ -7,7 +7,7 @@ k8s/
 ├── base/                     # environment-agnostic
 │   ├── kustomization.yaml
 │   ├── network-policies.yaml # default-deny ingress, then web app and gateway <- world, services <- gateway, pgbouncer <- db services,
-│   │                         # otel-collector <- the app's pods
+│   │                         # the db services' search feeds <- search-svc, otel-collector <- the app's pods
 │   ├── telemetry.env         # OTEL_* settings of every Go service (collector address, sampler)
 │   ├── web-app/              # Deployment (nginx), Service, HTTPRoute (app host, /api -> api-gateway), HPA, PDB, ServiceAccount
 │   ├── api-gateway/          # Deployment, Service, HTTPRoute, HPA, VPA, PDB, ServiceAccount, config.env
@@ -15,6 +15,7 @@ k8s/
 │   ├── posts-svc/
 │   ├── comments-svc/
 │   ├── mailer-svc/
+│   ├── search-svc/           # Deployment, Service, HPA, VPA, PDB, ServiceAccount, config.env
 │   ├── pgbouncer/            # Deployment, Service, PDB, ServiceAccount, config.env
 │   └── otel-collector/       # OpenTelemetry Collector: Deployment, Service, PDB, ServiceAccount, config.yaml
 ├── components/
@@ -51,12 +52,14 @@ kustomize edit set image api-gateway=ghcr.io/benjsicam/react-golang-rest-microse
 kubectl apply -k .
 ```
 
-`kubectl diff -k .` shows what would change first. The `.env` files are git-ignored. In production, an operator such as External Secrets or Sealed Secrets is a better source for the `database`, `cache`, `entity-cache`, `jwt` and `smtp` Secrets than files on disk.
+`kubectl diff -k .` shows what would change first. The `.env` files are git-ignored. In production, an operator such as External Secrets or Sealed Secrets is a better source for the `database`, `cache`, `entity-cache`, `jwt`, `smtp` and `opensearch` Secrets than files on disk.
 
 Postgres and Redis are not part of these manifests: use managed services or their own operators/charts, and point the `database`, `cache` and `entity-cache` secrets at them. The two Redis secrets name two different instances, because they need opposite eviction policies:
 
 * `cache` (api-gateway): rate limits, refresh sessions, per-account token versions, password reset tokens and the event bus (Redis pub/sub) behind the event streams. Set `maxmemory-policy noeviction`: an evicted token version would make revoked tokens valid again, and an evicted rate limit count would reset the limit.
 * `entity-cache` (users-svc, posts-svc, comments-svc): the read cache of records by id. Set a `maxmemory` and `maxmemory-policy allkeys-lru`, and no persistence: everything in it can be read again from Postgres. `CACHE_TTL_SECONDS` in each service's `config.env` sets how long a record stays cached. In the `database` secret, `DB_HOST` stays `pgbouncer` and `DB_DIRECT_HOST`/`DB_DIRECT_PORT` name the Postgres server (see below).
+
+OpenSearch is not part of these manifests either: use a managed service (Amazon OpenSearch Service, Aiven, ...) or the [OpenSearch Kubernetes operator](https://github.com/opensearch-project/opensearch-k8s-operator), version 3, and put its address and credentials in the `opensearch` secret (`OPENSEARCH_URL`, `OPENSEARCH_USERNAME`, `OPENSEARCH_PASSWORD`). Only search-svc uses it. Nothing in it needs a backup: search-svc creates the index when it is missing and fills it from the services' databases. Give search-svc's pods egress to it if your egress is restricted. While it is down, only searches fail: search-svc stops being ready, the gateway answers `GET /search` with 503, and the changes wait in the services' databases until it is back.
 
 ## Web app
 
@@ -86,7 +89,7 @@ users-svc / posts-svc / comments-svc ──(queries)──> pgbouncer Service �
 Every Go service sends its spans over OTLP/gRPC to the `otel-collector` Service of its namespace (`base/telemetry.env`), and the collector forwards them to Jaeger. The main [README](../README.md#distributed-tracing) describes what is traced.
 
 ```
-api-gateway, users-svc, posts-svc, comments-svc, mailer-svc ──OTLP──> otel-collector ──OTLP──> jaeger (dev, stg) / your Jaeger (prod)
+api-gateway, users-svc, posts-svc, comments-svc, search-svc, mailer-svc ──OTLP──> otel-collector ──OTLP──> jaeger (dev, stg) / your Jaeger (prod)
 ```
 
 * **Collector.** The Kubernetes distribution of the [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) (`otel/opentelemetry-collector-k8s`), as a stateless Deployment (gateway mode). Its pipeline, in `base/otel-collector/config.yaml`: `memory_limiter` (80% of the container's memory, with `GOMEMLIMIT` set to the limit), deletion of credential headers, then an OTLP exporter with batching, gzip, a sending queue and retries. Where it sends is `TRACES_ENDPOINT` in the `otel-collector` ConfigMap. Its own metrics (spans accepted, refused, dropped, queued) are on port 8888 for Prometheus; the NetworkPolicy keeps that port closed until you open it to your Prometheus.
@@ -109,6 +112,7 @@ Starting requests, sized from what each service does:
 | posts-svc    | 100m        | 256Mi                    | 192Mi - 768Mi    | 1-3 / 2-4 / 3-12          |
 | comments-svc | 100m        | 256Mi                    | 192Mi - 768Mi    | 1-3 / 2-4 / 3-12          |
 | mailer-svc   | 50m         | 160Mi                    | 128Mi - 512Mi    | 1-2 / 2-3 / 2-4           |
+| search-svc   | 100m        | 192Mi                    | 128Mi - 512Mi    | 1-2 / 2-4 / 3-10          |
 | pgbouncer    | 50m         | 64Mi (limit 128Mi)       | none             | 1 / 2 / 3 (fixed)         |
 | otel-collector | 100m      | 256Mi                    | none             | 1 / 2 / 2 (fixed)         |
 | jaeger       | 100m        | 1Gi                      | none             | 1 / 1 / none (fixed)      |

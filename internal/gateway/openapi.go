@@ -35,6 +35,7 @@ var errorDescriptions = map[int]string{
 	http.StatusConflict:            "A conflicting change (CONFLICT)",
 	http.StatusTooManyRequests:     "Too many attempts: retry after the Retry-After header (TOO_MANY_REQUESTS)",
 	http.StatusInternalServerError: "An unexpected error, logged with the requestId (INTERNAL_SERVER_ERROR)",
+	http.StatusServiceUnavailable:  "Search is down for a while: retry later (SERVICE_UNAVAILABLE)",
 }
 
 // errorDescriptionInvalidSession describes the 401 of the operations open to visitors: a request without an access
@@ -76,6 +77,7 @@ func (g *Gateway) humaConfig() huma.Config {
 		{Name: "users"},
 		{Name: "posts"},
 		{Name: "comments"},
+		{Name: "search", Description: "Search over posts, comments and users"},
 		{Name: "health", Description: "Probes"},
 	}
 	config.Components.SecuritySchemes = map[string]*huma.SecurityScheme{

@@ -10,6 +10,7 @@ package gateway
 //   - an age: 0 to 150
 //   - a post's title: 1 to 200 characters; its body: at most 20,000 characters
 //   - a comment: 1 to 2,000 characters
+//   - a search: 1 to 200 characters
 const (
 	MaxNameLength    = 100
 	MaxEmailLength   = 254
@@ -18,4 +19,5 @@ const (
 	MaxTitleLength   = 200
 	MaxBodyLength    = 20000
 	MaxCommentLength = 2000
+	MaxSearchLength  = 200
 )

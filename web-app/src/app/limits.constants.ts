@@ -12,3 +12,4 @@ export const AGE_MAX = 150
 export const TITLE_MAX_LENGTH = 200
 export const BODY_MAX_LENGTH = 20000
 export const COMMENT_MAX_LENGTH = 2000
+export const SEARCH_MAX_LENGTH = 200

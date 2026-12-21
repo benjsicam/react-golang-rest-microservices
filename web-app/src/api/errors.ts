@@ -8,6 +8,7 @@ export const ERROR_CODES = {
   FORBIDDEN: 'FORBIDDEN',
   INTERNAL_SERVER_ERROR: 'INTERNAL_SERVER_ERROR',
   NOT_FOUND: 'NOT_FOUND',
+  SERVICE_UNAVAILABLE: 'SERVICE_UNAVAILABLE',
   TOO_MANY_REQUESTS: 'TOO_MANY_REQUESTS',
   UNAUTHENTICATED: 'UNAUTHENTICATED'
 } as const satisfies Record<string, ErrorCode>
@@ -53,7 +54,14 @@ export const hasErrorCode = (error: unknown, code: ErrorCode): boolean => error 
 export const isUnauthenticated = (error: unknown): boolean => hasErrorCode(error, ERROR_CODES.UNAUTHENTICATED)
 
 /** The codes whose messages are written for the user, and shown as they are. Other errors get a message of ours. */
-const USER_FACING_CODES = new Set<string>([ERROR_CODES.BAD_USER_INPUT, ERROR_CODES.CONFLICT, ERROR_CODES.FORBIDDEN, ERROR_CODES.NOT_FOUND, ERROR_CODES.TOO_MANY_REQUESTS])
+const USER_FACING_CODES = new Set<string>([
+  ERROR_CODES.BAD_USER_INPUT,
+  ERROR_CODES.CONFLICT,
+  ERROR_CODES.FORBIDDEN,
+  ERROR_CODES.NOT_FOUND,
+  ERROR_CODES.SERVICE_UNAVAILABLE,
+  ERROR_CODES.TOO_MANY_REQUESTS
+])
 
 /** The sentence to show the user for an error. */
 export const errorMessage = (error: unknown): string => {

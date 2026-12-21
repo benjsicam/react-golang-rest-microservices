@@ -441,6 +441,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search posts, comments and users
+         * @description The most relevant first (or the newest), with the text around each match. Users are found by name. Drafts, and the comments on them, are found by their author only. Changes are found within a few seconds.
+         */
+        get: operations["search"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/users": {
         parameters: {
             query?: never;
@@ -637,10 +657,20 @@ export interface components {
          * @description What went wrong, for programs
          * @enum {string}
          */
-        ErrorCode: "BAD_REQUEST" | "BAD_USER_INPUT" | "CONFLICT" | "FORBIDDEN" | "INTERNAL_SERVER_ERROR" | "METHOD_NOT_ALLOWED" | "NOT_FOUND" | "PAYLOAD_TOO_LARGE" | "TOO_MANY_REQUESTS" | "UNAUTHENTICATED" | "UNSUPPORTED_MEDIA_TYPE";
+        ErrorCode: "BAD_REQUEST" | "BAD_USER_INPUT" | "CONFLICT" | "FORBIDDEN" | "INTERNAL_SERVER_ERROR" | "METHOD_NOT_ALLOWED" | "NOT_FOUND" | "PAYLOAD_TOO_LARGE" | "SERVICE_UNAVAILABLE" | "TOO_MANY_REQUESTS" | "UNAUTHENTICATED" | "UNSUPPORTED_MEDIA_TYPE";
         ForgotPasswordInput: {
             /** Format: email */
             email: string;
+        };
+        Highlight: {
+            /** @enum {string} */
+            field: "title" | "body" | "text" | "name";
+            parts: components["schemas"]["HighlightPart"][];
+        };
+        HighlightPart: {
+            /** @description Whether the query matched this part */
+            match: boolean;
+            text: string;
         };
         IntFilter: {
             /** Format: int32 */
@@ -764,6 +794,42 @@ export interface components {
             /** @description The token of the password reset link */
             token: string;
         };
+        SearchPage: {
+            data: components["schemas"]["SearchResult"][];
+            pageInfo: components["schemas"]["PageInfo"];
+            /**
+             * Format: int64
+             * @description How many records the query finds in all
+             */
+            totalCount: number;
+        };
+        SearchResult: {
+            /** @description The comment, with its author and its post, when type is comment */
+            comment?: components["schemas"]["Comment"];
+            /** @description The after of the results that follow this one */
+            cursor: string;
+            highlights: components["schemas"]["Highlight"][];
+            /** @description The post, with its author, when type is post */
+            post?: components["schemas"]["Post"];
+            /**
+             * Format: float
+             * @description How well the record matches the query
+             */
+            score: number;
+            type: components["schemas"]["SearchType"];
+            /** @description The user, when type is user */
+            user?: components["schemas"]["PublicUser"];
+        };
+        /**
+         * @description relevance: the best matches first, then the newest; newest: the newest first
+         * @enum {string}
+         */
+        SearchSort: "relevance" | "newest";
+        /**
+         * @description A kind of record the search finds
+         * @enum {string}
+         */
+        SearchType: "post" | "comment" | "user";
         SignupInput: {
             /**
              * Format: int32
@@ -2391,6 +2457,87 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Readiness"];
+                };
+            };
+        };
+    };
+    search: {
+        parameters: {
+            query: {
+                /** @description Words to find, with typos forgiven and the last word completed; "an exact phrase", -excluded, either | or, prefix*. 1 to 200 characters. */
+                q: string;
+                /** @description Only records of these types (every type by default) */
+                type?: components["schemas"]["SearchType"][];
+                /** @description Only posts and comments by this user */
+                author?: string;
+                /** @description Only records created at or after this time */
+                from?: string;
+                /** @description Only records created before this time */
+                to?: string;
+                sort?: components["schemas"]["SearchSort"];
+                /** @description The page size, between 1 and 50 */
+                first?: number;
+                /** @description The page after this cursor (a previous page's pageInfo.endCursor) */
+                after?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchPage"];
+                };
+            };
+            /** @description Invalid input (BAD_USER_INPUT, BAD_REQUEST) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description An access token cookie that is invalid or has expired: refresh the session, or send none to read as a visitor (UNAUTHENTICATED) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Too many attempts: retry after the Retry-After header (TOO_MANY_REQUESTS) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description An unexpected error, logged with the requestId (INTERNAL_SERVER_ERROR) */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Search is down for a while: retry later (SERVICE_UNAVAILABLE) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
         };
