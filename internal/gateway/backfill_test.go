@@ -77,7 +77,8 @@ func (f *backfillComments) SetPostVisibility(_ context.Context, in *commentsv1.S
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if in.GetPostId() == f.rejects {
+	// The service refuses an empty author too
+	if in.GetPostId() == f.rejects || in.GetPostAuthorId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "rejected")
 	}
 
@@ -278,6 +279,30 @@ func TestBackfillCommentVisibilityLeavesAPostThatFailsForTheNextAttempt(t *testi
 	assert.Empty(t, comments.rows[0].GetPostAuthorId())
 	assert.Equal(t, "bob", comments.rows[1].GetPostAuthorId())
 	assert.Contains(t, logs.String(), `"msg":"Failed to bring the comments of a post in line with it; trying again later","post":"p1"`)
+}
+
+func TestBackfillCommentVisibilityLeavesTheCommentsOfAPostWithoutAnAuthorAsTheyAre(t *testing.T) {
+	g, comments, _ := newBackfillGateway(t,
+		map[string]*postsv1.Post{"draft": {Id: "draft"}, "published": {Id: "published", Published: true}},
+		&commentsv1.Comment{Id: "c1", PostId: "draft"},
+		&commentsv1.Comment{Id: "c2", PostId: "published"},
+	)
+
+	var logs bytes.Buffer
+	g.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+
+	count, err := g.BackfillCommentVisibility(t.Context())
+
+	require.NoError(t, err)
+	assert.Equal(t, 2, count)
+
+	for _, row := range comments.rows {
+		assert.Empty(t, row.GetPostAuthorId(), row.GetId())
+		assert.False(t, row.GetPostDraft(), row.GetId())
+	}
+
+	assert.Contains(t, logs.String(), `"msg":"A draft without an author: its older comments are left as they are","post":"draft"`)
+	assert.Equal(t, 1, strings.Count(logs.String(), "without an author"))
 }
 
 func TestBackfillCommentVisibilityStopsAtOnceWhileAServiceIsDown(t *testing.T) {

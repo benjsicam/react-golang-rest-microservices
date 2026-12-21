@@ -193,6 +193,18 @@ func (b *commentVisibilityBackfill) bringInLine(ctx context.Context, id string) 
 		}
 
 		visibility := commentVisibility{draft: !found.GetPost().GetPublished(), author: found.GetPost().GetAuthorId()}
+		if visibility.author == "" {
+			// A post without an author (the column allows it, though the gateway never writes one) leaves no one to
+			// record, and the comments service refuses an empty author: its comments stay as they are, shown to everyone
+			if visibility.draft {
+				b.g.logger.WarnContext(ctx, "A draft without an author: its older comments are left as they are", slog.String("post", id))
+			}
+
+			delete(b.unsure, id)
+
+			return nil
+		}
+
 		if written != nil && *written == visibility {
 			delete(b.unsure, id)
 
