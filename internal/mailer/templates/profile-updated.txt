@@ -1,4 +1,4 @@
-Hi {{.name}},
+Hi {{line .name}},
 
 Your REST Blog profile was updated. Changed: {{join .changes ", "}}.
 

@@ -14,10 +14,10 @@ import (
 
 // SignupInput is a new account.
 type SignupInput struct {
-	Name     string `json:"name" minLength:"1"`
-	Email    string `json:"email" format:"email"`
-	Password string `json:"password" minLength:"8"`
-	Age      *int32 `json:"age,omitempty" minimum:"0" nullable:"true" doc:"null for none"`
+	Name     string `json:"name" minLength:"1" maxLength:"100"`
+	Email    string `json:"email" format:"email" maxLength:"254"`
+	Password string `json:"password" minLength:"8" maxLength:"72" doc:"8 characters to 72 bytes"`
+	Age      *int32 `json:"age,omitempty" minimum:"0" maximum:"150" nullable:"true" doc:"null for none"`
 }
 
 // LoginInput is the credentials of a login.
@@ -34,7 +34,7 @@ type ForgotPasswordInput struct {
 // ResetPasswordInput is a new password, with the token of a reset link.
 type ResetPasswordInput struct {
 	Token           string `json:"token" doc:"The token of the password reset link"`
-	NewPassword     string `json:"newPassword" minLength:"8"`
+	NewPassword     string `json:"newPassword" minLength:"8" maxLength:"72" doc:"8 characters to 72 bytes"`
 	ConfirmPassword string `json:"confirmPassword"`
 }
 

@@ -8,6 +8,8 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
+	commentsv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/comments/v1"
+	postsv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/posts/v1"
 	usersv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/users/v1"
 	"github.com/benjsicam/react-golang-rest-microservices/internal/platform/logging"
 )
@@ -25,11 +27,11 @@ func (a *NullableAge) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, &a.Value)
 }
 
-// Schema describes the age as an integer of at least 0, or null.
+// Schema describes the age as an integer from 0 to 150, or null.
 func (NullableAge) Schema(huma.Registry) *huma.Schema {
-	minimum := 0.0
+	minimum, maximum := 0.0, float64(MaxAge)
 
-	schema := &huma.Schema{Type: huma.TypeInteger, Format: "int32", Minimum: &minimum, Nullable: true, Description: "null for none"}
+	schema := &huma.Schema{Type: huma.TypeInteger, Format: "int32", Minimum: &minimum, Maximum: &maximum, Nullable: true, Description: "null for none"}
 	schema.PrecomputeMessages()
 
 	return schema
@@ -37,20 +39,20 @@ func (NullableAge) Schema(huma.Registry) *huma.Schema {
 
 // UpdateProfileInput is the fields of the profile to change.
 type UpdateProfileInput struct {
-	Name *string     `json:"name,omitempty" minLength:"1"`
+	Name *string     `json:"name,omitempty" minLength:"1" maxLength:"100"`
 	Age  NullableAge `json:"age,omitzero"`
 }
 
 // UpdateEmailInput is a new email, with the current password.
 type UpdateEmailInput struct {
-	Email           string `json:"email" format:"email"`
+	Email           string `json:"email" format:"email" maxLength:"254"`
 	CurrentPassword string `json:"currentPassword"`
 }
 
 // UpdatePasswordInput is a new password, with the current one.
 type UpdatePasswordInput struct {
 	CurrentPassword string `json:"currentPassword"`
-	NewPassword     string `json:"newPassword" minLength:"8"`
+	NewPassword     string `json:"newPassword" minLength:"8" maxLength:"72" doc:"8 characters to 72 bytes"`
 	ConfirmPassword string `json:"confirmPassword"`
 }
 
@@ -144,11 +146,33 @@ func (g *Gateway) updateProfile(ctx context.Context, input *struct{ Body UpdateP
 	return &userOutput{Body: toUser(updated)}, nil
 }
 
+// deleteAccount deletes the account with everything it wrote: the comments on its posts, its own comments and its
+// posts, before the account itself. Each step can be run again, so that a failure part way leaves the account in
+// place for the client to retry. Every session then ends, on every device.
 func (g *Gateway) deleteAccount(ctx context.Context, _ *struct{}) (*struct{}, error) {
 	user := requestUser(ctx)
 
+	comments := []Where{{"postAuthorId": user.GetId()}, {"authorId": user.GetId()}}
+	for _, where := range comments {
+		if _, err := g.clients.Comments.DeleteComments(ctx, &commentsv1.DeleteCommentsRequest{Where: whereJSON(where)}); err != nil {
+			return nil, err
+		}
+	}
+
+	if _, err := g.clients.Posts.DeletePosts(ctx, &postsv1.DeletePostsRequest{Where: whereJSON(Where{"authorId": user.GetId()})}); err != nil {
+		return nil, err
+	}
+
 	if _, err := g.clients.Users.DeleteUsers(ctx, &usersv1.DeleteUsersRequest{Where: whereJSON(Where{"id": user.GetId()})}); err != nil {
 		return nil, err
+	}
+
+	// The account is gone by then: its sessions are revoked, and the cookies cleared, whatever happens, even when the
+	// client has gone
+	clearAuthCookies(exchangeOf(ctx).writer, g.config.Environment.IsProduction())
+
+	if err := g.auth.RevokeSessions(context.WithoutCancel(ctx), user.GetId()); err != nil {
+		g.logger.ErrorContext(ctx, "Failed to revoke the sessions of a deleted account", logging.Err(err))
 	}
 
 	return &struct{}{}, nil

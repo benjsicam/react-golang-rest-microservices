@@ -17,7 +17,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/redis/go-redis/extra/redisotel/v9"
 	"github.com/redis/go-redis/v9"
 	"github.com/redis/go-redis/v9/maintnotifications"
 	"google.golang.org/grpc"
@@ -87,8 +86,7 @@ func run(ctx context.Context, config gateway.Config, logger *slog.Logger) error 
 
 	defer func() { _ = client.Close() }()
 
-	// Spans name the command, without its arguments: they hold refresh sessions and password reset tokens
-	if err := redisotel.InstrumentTracing(client, redisotel.WithDBStatement(false)); err != nil {
+	if err := telemetry.InstrumentRedis(client); err != nil {
 		return err
 	}
 
@@ -103,6 +101,22 @@ func run(ctx context.Context, config gateway.Config, logger *slog.Logger) error 
 	if err != nil {
 		return err
 	}
+
+	// Comments from before they carried their post's visibility, brought in line in the background. It ends before the
+	// clients it calls are closed (the deferred calls run last first)
+	backfillCtx, stopBackfill := context.WithCancel(ctx)
+	backfilled := make(chan struct{})
+
+	go func() {
+		defer close(backfilled)
+
+		api.RunCommentVisibilityBackfill(backfillCtx)
+	}()
+
+	defer func() {
+		stopBackfill()
+		<-backfilled
+	}()
 
 	server := &http.Server{
 		Addr:              ":" + config.HTTPPort,

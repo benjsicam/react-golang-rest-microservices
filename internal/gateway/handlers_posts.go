@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -16,15 +17,15 @@ import (
 
 // CreatePostInput is a new post.
 type CreatePostInput struct {
-	Title     string `json:"title"`
-	Body      string `json:"body"`
+	Title     string `json:"title" minLength:"1" maxLength:"200"`
+	Body      string `json:"body" maxLength:"20000"`
 	Published bool   `json:"published"`
 }
 
 // UpdatePostInput is the fields of a post to change.
 type UpdatePostInput struct {
-	Title     *string `json:"title,omitempty"`
-	Body      *string `json:"body,omitempty"`
+	Title     *string `json:"title,omitempty" minLength:"1" maxLength:"200"`
+	Body      *string `json:"body,omitempty" maxLength:"20000"`
 	Published *bool   `json:"published,omitempty"`
 }
 
@@ -87,7 +88,8 @@ func isVisibleTo(post *postsv1.Post, viewer *usersv1.User) bool {
 // announce sends a newly published post to the stream of new posts. The post is saved by then, so a failure is
 // logged rather than returned: the client would otherwise retry, and create the post twice.
 func (g *Gateway) announce(ctx context.Context, post *postsv1.Post) {
-	if err := g.bus.Publish(ctx, TopicPostAdded, post); err != nil {
+	// Even when the client has gone: the post is saved, and a retry would not announce it
+	if err := g.bus.Publish(context.WithoutCancel(ctx), TopicPostAdded, post); err != nil {
 		g.logger.ErrorContext(ctx, "Failed to announce a new post", logging.Err(err))
 	}
 }
@@ -300,6 +302,11 @@ func (g *Gateway) updatePost(ctx context.Context, input *updatePostInput) (*post
 		} else {
 			wasPublished = current.GetPost().GetPublished()
 			if err := g.setCommentsVisibility(ctx, input.ID, true, current.GetPost().GetAuthorId()); err != nil {
+				// Some may have been hidden by then: shown again, as the post stays published
+				if wasPublished {
+					g.showCommentsAgain(ctx, input.ID, current.GetPost().GetAuthorId())
+				}
+
 				return nil, err
 			}
 		}
@@ -326,9 +333,7 @@ func (g *Gateway) updatePost(ctx context.Context, input *updatePostInput) (*post
 		if err != nil {
 			// The post stays as it was: so do its comments, if it was published
 			if unpublishing && wasPublished {
-				if restoreErr := g.setCommentsVisibility(context.WithoutCancel(ctx), input.ID, false, requestUser(ctx).GetId()); restoreErr != nil {
-					g.logger.ErrorContext(ctx, "Failed to show the comments of a post again", logging.Err(restoreErr))
-				}
+				g.showCommentsAgain(ctx, input.ID, requestUser(ctx).GetId())
 			}
 
 			return nil, err
@@ -371,6 +376,14 @@ func (g *Gateway) updatePost(ctx context.Context, input *updatePostInput) (*post
 	return &postOutput{Body: post}, nil
 }
 
+// showCommentsAgain shows again the comments of a post that stays published, even when the client has gone (logged if
+// that fails).
+func (g *Gateway) showCommentsAgain(ctx context.Context, postID, authorID string) {
+	if err := g.setCommentsVisibility(context.WithoutCancel(ctx), postID, false, authorID); err != nil {
+		g.logger.ErrorContext(ctx, "Failed to show again the comments of a post that stayed published", logging.Err(err), slog.String("postId", postID))
+	}
+}
+
 // setCommentsVisibility records on the comments of a post whether it is a draft, and its author: the comments of a
 // draft are its author's alone to read, as the draft is.
 func (g *Gateway) setCommentsVisibility(ctx context.Context, postID string, draft bool, authorID string) error {
@@ -387,6 +400,13 @@ func (g *Gateway) deletePost(ctx context.Context, input *IDParam) (*struct{}, er
 
 	if response.GetCount() == 0 {
 		return nil, notFoundError()
+	}
+
+	// Its comments go with it, even when the client has gone. The post is gone by then: a failure here is logged, not
+	// answered as one that the client would retry and that would then find no post
+	where := whereJSON(Where{"postId": input.ID})
+	if _, err := g.clients.Comments.DeleteComments(context.WithoutCancel(ctx), &commentsv1.DeleteCommentsRequest{Where: where}); err != nil {
+		g.logger.ErrorContext(ctx, "Failed to delete the comments of a deleted post", logging.Err(err), slog.String("postId", input.ID))
 	}
 
 	return &struct{}{}, nil

@@ -129,6 +129,20 @@ describe('auth', () => {
     expect(callsOf('signup')[0].body.age).toBeNull()
   })
 
+  it('sends a password over the limit whole, for the gateway to refuse, rather than cutting it short', async () => {
+    const long = 'a'.repeat(80)
+    const { callsOf } = mockApi({ signup: () => failure(ERROR_CODES.BAD_USER_INPUT, 'Password must be at most 72 bytes.') })
+    const { user } = renderApp('/signup')
+
+    await user.type(await screen.findByLabelText('Name'), 'Jane Writer')
+    await user.type(screen.getByLabelText('Email'), 'jane@example.com')
+    await user.type(screen.getByLabelText('Password'), long)
+    await user.click(screen.getByRole('button', { name: 'Create account' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Password must be at most 72 bytes.')
+    expect(callsOf('signup')[0].body.password).toBe(long)
+  })
+
   it('sends a signed-in user away from signing up', async () => {
     mockApi({ ...signedIn, ...emptyFeed })
     const { router } = renderApp('/signup')

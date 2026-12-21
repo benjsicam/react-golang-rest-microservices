@@ -2,11 +2,16 @@ package telemetry_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/benjsicam/react-golang-rest-microservices/internal/platform/telemetry"
 )
@@ -134,4 +139,35 @@ func TestSetupExports(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "nope")
 	_, err = telemetry.Setup(context.Background(), telemetry.Options{Service: "users-svc"})
 	require.Error(t, err)
+}
+
+// Redis commands are spans of the request's trace, by name only, without the code that sent them; dialing, which the
+// pool does outside any request, has no span of its own.
+func TestInstrumentRedis(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
+	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+
+	client := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, telemetry.InstrumentRedis(client))
+
+	ctx, request := otel.Tracer("test").Start(context.Background(), "request")
+	require.NoError(t, client.Set(ctx, "refresh:session", "secret-token", 0).Err())
+	request.End()
+
+	names := []string{}
+
+	for _, span := range recorder.Ended() {
+		names = append(names, span.Name())
+
+		for _, attr := range span.Attributes() {
+			assert.NotContains(t, attr.Value.String(), "secret-token", "attribute %s", attr.Key)
+			assert.False(t, strings.HasPrefix(string(attr.Key), "code."), "attribute %s", attr.Key)
+		}
+	}
+
+	assert.Contains(t, names, "set")
+	assert.NotContains(t, names, "redis.dial")
 }

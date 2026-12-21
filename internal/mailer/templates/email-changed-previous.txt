@@ -1,4 +1,4 @@
-Hi {{.name}},
+Hi {{line .name}},
 
 The email of your REST Blog account was just changed, so this address is no longer linked to it, and every device that was logged in has been logged out.
 

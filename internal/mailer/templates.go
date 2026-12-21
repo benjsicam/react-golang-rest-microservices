@@ -3,6 +3,7 @@ package mailer
 import (
 	"bytes"
 	"embed"
+	"fmt"
 	htmltemplate "html/template"
 	"math"
 	"net/url"
@@ -48,7 +49,7 @@ var Templates = map[string]Template{
 //go:embed templates
 var files embed.FS
 
-var functions = map[string]any{"join": join}
+var functions = map[string]any{"join": join, "line": line, "quote": quote}
 
 func join(values []any, separator string) string {
 	parts := make([]string, len(values))
@@ -57,6 +58,22 @@ func join(values []any, separator string) string {
 	}
 
 	return strings.Join(parts, separator)
+}
+
+// line is a value on one line of plain text: a line break in a name or a title would otherwise start a paragraph of its
+// own, which would read as the mail's own words.
+func line(value any) string {
+	return strings.Join(strings.Fields(strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(fmt.Sprint(value))), " ")
+}
+
+// quote is text quoted on every line, as mail clients quote, so that no line of it reads as the mail's own words.
+func quote(value any) string {
+	lines := strings.Split(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(fmt.Sprint(value)), "\n")
+	for i, text := range lines {
+		lines[i] = strings.TrimRight("> "+text, " ")
+	}
+
+	return strings.Join(lines, "\n")
 }
 
 // Rendered is a mail, ready to send.

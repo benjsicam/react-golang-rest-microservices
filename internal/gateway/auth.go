@@ -370,9 +370,9 @@ func (p *Passwords) Hash(password string) (string, error) {
 		return "", userInputError(MsgPasswordTooShort)
 	}
 
-	if len(password) > 72 {
+	if len(password) > MaxPasswordBytes {
 		// bcrypt reads 72 bytes at most: refused rather than cut short silently
-		return "", userInputError("Password must be at most 72 bytes.")
+		return "", userInputError(MsgPasswordTooLong)
 	}
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)

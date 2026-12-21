@@ -4,6 +4,7 @@ package comments_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -139,4 +140,49 @@ func TestPostVisibility(t *testing.T) {
 
 	_, err = client.SetPostVisibility(ctx, &commentsv1.SetPostVisibilityRequest{PostId: "nope", PostAuthorId: alice})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+// The comments service answers the queries of the gateway's backfill (gateway.BackfillCommentVisibility): the
+// comments without a post author, in pages by id, each after the last id of the one before; SetPostVisibility gives
+// them their post's author, which takes them out of the filter.
+func TestCommentsWithoutPostAuthor(t *testing.T) {
+	database := testenv.Database(t, migrations.FS)
+	conn := testenv.Serve(t, func(server *grpc.Server) {
+		commentsv1.RegisterCommentServiceServer(server, comments.NewServer(database))
+	})
+	client := commentsv1.NewCommentServiceClient(conn)
+	ctx := context.Background()
+
+	older := []string{}
+
+	for range 2 {
+		created, err := client.CreateComment(ctx, &commentsv1.CreateCommentRequest{Text: "Hi", AuthorId: bob, PostId: post})
+		require.NoError(t, err)
+
+		older = append(older, created.GetComment().GetId())
+	}
+
+	slices.Sort(older)
+
+	_, err := client.CreateComment(ctx, &commentsv1.CreateCommentRequest{Text: "Hi", AuthorId: bob, PostId: other, PostAuthorId: alice})
+	require.NoError(t, err)
+
+	without := func(where string) []string {
+		page, err := client.ListComments(ctx, &commentsv1.ListCommentsRequest{Query: &commonv1.Query{Where: where, OrderBy: `[{"id":"asc"}]`, PageSize: 100}})
+		require.NoError(t, err)
+
+		ids := []string{}
+		for _, edge := range page.GetEdges() {
+			ids = append(ids, edge.GetNode().GetId())
+		}
+
+		return ids
+	}
+
+	assert.Equal(t, older, without(`{"postAuthorId":null}`))
+	assert.Equal(t, older[1:], without(`{"postAuthorId":null,"id":{"gt":"`+older[0]+`"}}`))
+
+	_, err = client.SetPostVisibility(ctx, &commentsv1.SetPostVisibilityRequest{PostId: post, PostDraft: true, PostAuthorId: alice})
+	require.NoError(t, err)
+	assert.Empty(t, without(`{"postAuthorId":null}`))
 }

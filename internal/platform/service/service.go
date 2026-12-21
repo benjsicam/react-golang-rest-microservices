@@ -12,7 +12,6 @@ import (
 
 	"github.com/caarlos0/env/v11"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/redis/go-redis/extra/redisotel/v9"
 	"github.com/redis/go-redis/v9"
 	"github.com/redis/go-redis/v9/maintnotifications"
 	"google.golang.org/grpc"
@@ -134,8 +133,7 @@ func RunDatabaseService(description DatabaseService) {
 
 		defer func() { _ = client.Close() }()
 
-		// Spans name the command, without its arguments: the cached records hold personal data
-		if err := redisotel.InstrumentTracing(client, redisotel.WithDBStatement(false)); err != nil {
+		if err := telemetry.InstrumentRedis(client); err != nil {
 			return err
 		}
 

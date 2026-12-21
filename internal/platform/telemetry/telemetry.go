@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/extra/redisotel/v9"
+	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
@@ -208,4 +210,16 @@ func samplerName() string {
 	}
 
 	return name
+}
+
+// InstrumentRedis traces the commands of a Redis client, as spans of the trace of the request that sends them. Only
+// the commands' names are recorded, never their arguments: the keys and values hold refresh sessions, password reset
+// tokens and cached records with personal data.
+func InstrumentRedis(client redis.UniversalClient) error {
+	return redisotel.InstrumentTracing(client,
+		redisotel.WithDBStatement(false),
+		redisotel.WithCallerEnabled(false),
+		// Connections are dialed by the pool, outside any request
+		redisotel.WithDialFilter(true),
+	)
 }

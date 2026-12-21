@@ -93,6 +93,7 @@ const (
 	MsgLoginFailed          = "Unable to login"
 	MsgPageArgsMixed        = "Page forward with first and after, or backward with last and before, not both."
 	MsgPasswordTooShort     = "Password must be at least 8 characters."
+	MsgPasswordTooLong      = "Password must be at most 72 bytes."
 	MsgPostNotFound         = "Post not found."
 	MsgRecordNotFound       = "Record not found."
 	MsgResetPasswordFailed  = "Error resetting password. Kindly check your passwords."

@@ -11,11 +11,31 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/benjsicam/react-golang-rest-microservices/internal/platform/logging"
 )
+
+var tracer = otel.Tracer("github.com/benjsicam/react-golang-rest-microservices/internal/gateway")
+
+// traceContextKey is the member of an event's JSON object that carries the trace context of its publisher (W3C
+// traceparent, tracestate and baggage), named as in the other implementations of the blog. Streams get the event
+// without it.
+const traceContextKey = "_traceContext"
+
+// Event is a live event as this replica receives it: its record, as protobuf JSON, and the context of the trace that
+// published it (one without a span when the event names none).
+type Event struct {
+	Data      []byte
+	Publisher context.Context
+}
 
 // The topics of the live events.
 const (
@@ -35,6 +55,10 @@ const (
 // EventBus carries live events (a post or a comment added) to the streams of every gateway replica, over Redis
 // pub/sub. A replica subscribes to a topic's channel while it has a stream open on it, once however many streams
 // there are.
+//
+// Events carry the trace context of the request that published them, so that each event a stream sends is a span (a
+// consumer span) of that request's trace: the trace shows which streams got the event, on which replica, and the
+// calls they made for it.
 type EventBus struct {
 	redis  redis.UniversalClient
 	prefix string
@@ -47,7 +71,7 @@ type EventBus struct {
 // topic is a channel this replica subscribes to, and the streams it delivers to.
 type topic struct {
 	pubsub      *redis.PubSub
-	subscribers map[chan []byte]struct{}
+	subscribers map[chan Event]struct{}
 }
 
 // NewEventBus is a bus whose channels are named prefix + topic.
@@ -55,9 +79,25 @@ func NewEventBus(client redis.UniversalClient, prefix string, logger *slog.Logge
 	return &EventBus{redis: client, prefix: prefix, logger: logger, topics: map[string]*topic{}}
 }
 
-// Publish sends a record to every subscriber of the topic, on every replica, as protobuf JSON.
-func (b *EventBus) Publish(ctx context.Context, name string, record proto.Message) error {
+// Publish sends a record to every subscriber of the topic, on every replica, as protobuf JSON, in a producer span.
+func (b *EventBus) Publish(ctx context.Context, name string, record proto.Message) (err error) {
+	ctx, span := tracer.Start(ctx, "send "+name, trace.WithSpanKind(trace.SpanKindProducer),
+		trace.WithAttributes(messagingAttributes(b.prefix+name, semconv.MessagingOperationTypeSend)...))
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
+
+		span.End()
+	}()
+
 	data, err := protojson.Marshal(record)
+	if err != nil {
+		return err
+	}
+
+	data, err = withTraceContext(ctx, data)
 	if err != nil {
 		return err
 	}
@@ -65,8 +105,68 @@ func (b *EventBus) Publish(ctx context.Context, name string, record proto.Messag
 	return b.redis.Publish(ctx, b.prefix+name, data).Err()
 }
 
+func messagingAttributes(channel string, operation attribute.KeyValue) []attribute.KeyValue {
+	return []attribute.KeyValue{semconv.MessagingSystemNameKey.String("redis"), semconv.MessagingDestinationName(channel), operation}
+}
+
+// withTraceContext is an event's JSON object with the trace context of ctx, when it has one.
+func withTraceContext(ctx context.Context, data []byte) ([]byte, error) {
+	carrier := propagation.MapCarrier{}
+	otel.GetTextMapPropagator().Inject(ctx, carrier)
+
+	if len(carrier) == 0 {
+		return data, nil
+	}
+
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return nil, err
+	}
+
+	traceContext, err := json.Marshal(carrier)
+	if err != nil {
+		return nil, err
+	}
+
+	members[traceContextKey] = traceContext
+
+	return json.Marshal(members)
+}
+
+// decodeEvent takes the trace context out of an event's JSON object. An event that names none, or that is not an
+// object, is passed on as it is.
+func decodeEvent(payload []byte) Event {
+	event := Event{Data: payload, Publisher: context.Background()}
+
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &members); err != nil {
+		return event
+	}
+
+	traceContext, ok := members[traceContextKey]
+	if !ok {
+		return event
+	}
+
+	delete(members, traceContextKey)
+
+	data, err := json.Marshal(members)
+	if err != nil {
+		return event
+	}
+
+	event.Data = data
+
+	var carrier propagation.MapCarrier
+	if json.Unmarshal(traceContext, &carrier) == nil {
+		event.Publisher = otel.GetTextMapPropagator().Extract(event.Publisher, carrier)
+	}
+
+	return event
+}
+
 // Subscribe delivers the events of a topic, from now on, until unsubscribe is called.
-func (b *EventBus) Subscribe(ctx context.Context, name string) (<-chan []byte, func(), error) {
+func (b *EventBus) Subscribe(ctx context.Context, name string) (<-chan Event, func(), error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -80,13 +180,13 @@ func (b *EventBus) Subscribe(ctx context.Context, name string) (<-chan []byte, f
 			return nil, nil, err
 		}
 
-		t = &topic{pubsub: pubsub, subscribers: map[chan []byte]struct{}{}}
+		t = &topic{pubsub: pubsub, subscribers: map[chan Event]struct{}{}}
 		b.topics[name] = t
 
 		go b.deliver(t)
 	}
 
-	events := make(chan []byte, subscriberBuffer)
+	events := make(chan Event, subscriberBuffer)
 	t.subscribers[events] = struct{}{}
 
 	var once sync.Once
@@ -111,11 +211,13 @@ func (b *EventBus) Subscribe(ctx context.Context, name string) (<-chan []byte, f
 // deliver passes a topic's messages on to its subscribers, until its subscription closes.
 func (b *EventBus) deliver(t *topic) {
 	for message := range t.pubsub.Channel() {
+		event := decodeEvent([]byte(message.Payload))
+
 		b.mu.Lock()
 
 		for subscriber := range t.subscribers {
 			select {
-			case subscriber <- []byte(message.Payload):
+			case subscriber <- event:
 			default:
 				b.logger.Warn("Event dropped for a slow stream", slog.String("channel", message.Channel))
 			}
@@ -210,22 +312,50 @@ func (s *Streams) Stream(ctx context.Context, bus *EventBus, name string, render
 					return
 				}
 			case event := <-events:
-				data, err := render(ctx, event)
-				if err != nil {
-					s.logger.WarnContext(ctx, "Event not sent", logging.Err(err))
-
-					continue
-				}
-
-				if data == nil {
-					continue
-				}
-
-				encoded, err := json.Marshal(data)
-				if err != nil || !write(formatEvent(name, encoded)) {
+				if !s.send(ctx, bus.prefix+name, name, event, render, write) {
 					return
 				}
 			}
 		}
 	}}, nil
+}
+
+// send renders an event and writes it to the stream, in a consumer span of the publisher's trace (or of none, when
+// the event names no trace) that links to the stream's own trace. The calls render makes, to expand the record, are
+// in that span. An event that render skips is marked messaging.event.filtered. send returns false once the stream
+// cannot be written to.
+func (s *Streams) send(ctx context.Context, channel, name string, event Event, render func(context.Context, []byte) (any, error), write func(string) bool) bool {
+	options := []trace.SpanStartOption{
+		trace.WithSpanKind(trace.SpanKindConsumer),
+		trace.WithAttributes(messagingAttributes(channel, semconv.MessagingOperationTypeProcess)...),
+	}
+
+	if stream := trace.SpanContextFromContext(ctx); stream.IsValid() {
+		options = append(options, trace.WithLinks(trace.Link{SpanContext: stream}))
+	}
+
+	_, span := tracer.Start(event.Publisher, "process "+name, options...)
+	defer span.End()
+
+	// The stream's request id and logger, with the event's span
+	ctx = trace.ContextWithSpan(ctx, span)
+
+	data, err := render(ctx, event.Data)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "event not rendered")
+		s.logger.WarnContext(ctx, "Event not sent", logging.Err(err))
+
+		return true
+	}
+
+	if data == nil {
+		span.SetAttributes(attribute.Bool("messaging.event.filtered", true))
+
+		return true
+	}
+
+	encoded, err := json.Marshal(data)
+
+	return err == nil && write(formatEvent(name, encoded))
 }

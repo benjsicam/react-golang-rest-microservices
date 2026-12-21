@@ -183,6 +183,8 @@
             "type": "string"
           },
           "text": {
+            "maxLength": 2000,
+            "minLength": 1,
             "type": "string"
           }
         },
@@ -196,12 +198,15 @@
         "additionalProperties": false,
         "properties": {
           "body": {
+            "maxLength": 20000,
             "type": "string"
           },
           "published": {
             "type": "boolean"
           },
           "title": {
+            "maxLength": 200,
+            "minLength": 1,
             "type": "string"
           }
         },
@@ -699,6 +704,8 @@
             "type": "string"
           },
           "newPassword": {
+            "description": "8 characters to 72 bytes",
+            "maxLength": 72,
             "minLength": 8,
             "type": "string"
           },
@@ -720,6 +727,7 @@
           "age": {
             "description": "null for none",
             "format": "int32",
+            "maximum": 150,
             "minimum": 0,
             "type": [
               "integer",
@@ -728,13 +736,17 @@
           },
           "email": {
             "format": "email",
+            "maxLength": 254,
             "type": "string"
           },
           "name": {
+            "maxLength": 100,
             "minLength": 1,
             "type": "string"
           },
           "password": {
+            "description": "8 characters to 72 bytes",
+            "maxLength": 72,
             "minLength": 8,
             "type": "string"
           }
@@ -805,6 +817,8 @@
         "additionalProperties": false,
         "properties": {
           "text": {
+            "maxLength": 2000,
+            "minLength": 1,
             "type": "string"
           }
         },
@@ -818,6 +832,7 @@
           },
           "email": {
             "format": "email",
+            "maxLength": 254,
             "type": "string"
           }
         },
@@ -837,6 +852,8 @@
             "type": "string"
           },
           "newPassword": {
+            "description": "8 characters to 72 bytes",
+            "maxLength": 72,
             "minLength": 8,
             "type": "string"
           }
@@ -852,12 +869,15 @@
         "additionalProperties": false,
         "properties": {
           "body": {
+            "maxLength": 20000,
             "type": "string"
           },
           "published": {
             "type": "boolean"
           },
           "title": {
+            "maxLength": 200,
+            "minLength": 1,
             "type": "string"
           }
         },
@@ -869,6 +889,7 @@
           "age": {
             "description": "null for none",
             "format": "int32",
+            "maximum": 150,
             "minimum": 0,
             "type": [
               "integer",
@@ -876,6 +897,7 @@
             ]
           },
           "name": {
+            "maxLength": 100,
             "minLength": 1,
             "type": "string"
           }
@@ -1509,7 +1531,7 @@
                 }
               }
             },
-            "description": "Not signed in, or the session has ended (UNAUTHENTICATED)"
+            "description": "An access token cookie that is invalid or has expired: refresh the session, or send none to read as a visitor (UNAUTHENTICATED)"
           },
           "500": {
             "content": {
@@ -1671,7 +1693,7 @@
                 }
               }
             },
-            "description": "Not signed in, or the session has ended (UNAUTHENTICATED)"
+            "description": "An access token cookie that is invalid or has expired: refresh the session, or send none to read as a visitor (UNAUTHENTICATED)"
           },
           "500": {
             "content": {
@@ -1821,7 +1843,7 @@
                 }
               }
             },
-            "description": "Not signed in, or the session has ended (UNAUTHENTICATED)"
+            "description": "An access token cookie that is invalid or has expired: refresh the session, or send none to read as a visitor (UNAUTHENTICATED)"
           },
           "404": {
             "content": {
@@ -2590,7 +2612,7 @@
                 }
               }
             },
-            "description": "Not signed in, or the session has ended (UNAUTHENTICATED)"
+            "description": "An access token cookie that is invalid or has expired: refresh the session, or send none to read as a visitor (UNAUTHENTICATED)"
           },
           "500": {
             "content": {
@@ -2753,7 +2775,7 @@
                 }
               }
             },
-            "description": "Not signed in, or the session has ended (UNAUTHENTICATED)"
+            "description": "An access token cookie that is invalid or has expired: refresh the session, or send none to read as a visitor (UNAUTHENTICATED)"
           },
           "500": {
             "content": {
@@ -2962,7 +2984,7 @@
                 }
               }
             },
-            "description": "Not signed in, or the session has ended (UNAUTHENTICATED)"
+            "description": "An access token cookie that is invalid or has expired: refresh the session, or send none to read as a visitor (UNAUTHENTICATED)"
           },
           "404": {
             "content": {
@@ -3247,7 +3269,7 @@
                 }
               }
             },
-            "description": "Not signed in, or the session has ended (UNAUTHENTICATED)"
+            "description": "An access token cookie that is invalid or has expired: refresh the session, or send none to read as a visitor (UNAUTHENTICATED)"
           },
           "500": {
             "content": {

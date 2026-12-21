@@ -500,9 +500,60 @@ func TestGateway(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, anonymous.do(http.MethodGet, "/posts/not-a-uuid", nil).Status)
 	})
 
+	t.Run("input limits", func(t *testing.T) {
+		long := func(n int) string { return strings.Repeat("a", n) }
+
+		for _, body := range []map[string]any{
+			{"title": "", "body": "Empty title", "published": true},
+			{"title": long(gateway.MaxTitleLength + 1), "body": "", "published": true},
+			{"title": "Long body", "body": long(gateway.MaxBodyLength + 1), "published": true},
+		} {
+			assert.Equal(t, http.StatusBadRequest, alice.do(http.MethodPost, "/posts", body).Status)
+		}
+
+		for _, text := range []string{"", long(gateway.MaxCommentLength + 1)} {
+			assert.Equal(t, http.StatusBadRequest, bob.do(http.MethodPost, "/comments", map[string]any{"text": text, "postId": postID}).Status)
+		}
+
+		signups := []map[string]any{
+			{"name": long(gateway.MaxNameLength + 1), "email": "long-name@example.com", "password": "password123"},
+			{"name": "Long password", "email": "long-password@example.com", "password": long(gateway.MaxPasswordBytes + 1)},
+			{"name": "Old", "email": "old@example.com", "password": "password123", "age": gateway.MaxAge + 1},
+		}
+		for _, body := range signups {
+			assert.Equal(t, http.StatusBadRequest, anonymous.do(http.MethodPost, "/auth/signup", body).Status, body["email"])
+		}
+
+		// 72 bytes, but fewer characters: refused by the gateway's byte count, not by the schema's character count
+		multibyte := strings.Repeat("é", gateway.MaxPasswordBytes/2+1)
+		refused := anonymous.do(http.MethodPost, "/auth/signup", map[string]any{"name": "Accent", "email": "accent@example.com", "password": multibyte})
+		assert.Equal(t, http.StatusBadRequest, refused.Status)
+		assert.Equal(t, gateway.MsgPasswordTooLong, refused.Body["message"])
+	})
+
+	t.Run("delete post removes its comments", func(t *testing.T) {
+		post := alice.do(http.MethodPost, "/posts", map[string]any{"title": "Short lived", "body": "", "published": true})
+		require.Equal(t, http.StatusCreated, post.Status, post.Body)
+		id := post.Body["id"].(string)
+
+		comment := bob.do(http.MethodPost, "/comments", map[string]any{"text": "Gone soon", "postId": id})
+		require.Equal(t, http.StatusCreated, comment.Status, comment.Body)
+
+		assert.Equal(t, http.StatusNoContent, alice.do(http.MethodDelete, "/posts/"+id, nil).Status)
+		assert.Equal(t, http.StatusNotFound, bob.do(http.MethodGet, "/comments/"+comment.Body["id"].(string), nil).Status)
+	})
+
 	t.Run("delete account", func(t *testing.T) {
+		onAlicesPost := bob.do(http.MethodPost, "/comments", map[string]any{"text": "On Alice's post", "postId": postID})
+		require.Equal(t, http.StatusCreated, onAlicesPost.Status, onAlicesPost.Body)
+
 		assert.Equal(t, http.StatusNoContent, alice.do(http.MethodDelete, "/me", nil).Status)
 		assert.Equal(t, http.StatusUnauthorized, alice.do(http.MethodGet, "/me", nil).Status)
 		assert.Equal(t, http.StatusNoContent, alice.do(http.MethodPost, "/auth/logout", nil).Status)
+
+		// Everything Alice wrote went with her account, with the comments that others left on her posts
+		assert.Equal(t, http.StatusNotFound, anonymous.do(http.MethodGet, "/posts/"+postID, nil).Status)
+		assert.Equal(t, http.StatusNotFound, bob.do(http.MethodGet, "/comments/"+onAlicesPost.Body["id"].(string), nil).Status)
+		assert.Equal(t, float64(0), anonymous.do(http.MethodGet, "/posts/count?where="+url.QueryEscape(`{"authorId":{"equals":"`+aliceID+`"}}`), nil).Body["count"])
 	})
 }

@@ -11,6 +11,7 @@ import { TextAreaField } from '../ui/Field'
 import { useForm } from '../ui/use-form'
 import { deleteComment as removeComment, updateComment as saveComment } from './comments.api'
 import { COMMENTS_QUERY_KEYS, postCommentsQuery, type CommentItem } from './comments.queries'
+import { COMMENT_MAX_LENGTH } from '../app/limits.constants'
 
 const MODES = { VIEW: 'view', EDIT: 'edit', CONFIRM_DELETE: 'confirm-delete' } as const
 
@@ -61,7 +62,7 @@ export const CommentEntry = ({ post, comment, isAuthor, isFresh }: CommentEntryP
       </p>
       {mode === MODES.EDIT ? (
         <form className="form form--wide" onSubmit={save}>
-          <TextAreaField label="Edit your comment" required rows={3} {...field('text')} />
+          <TextAreaField label="Edit your comment" maxLength={COMMENT_MAX_LENGTH} required rows={3} {...field('text')} />
           <ErrorMessage error={updateComment.error} />
           <div className="form__actions">
             <Button type="submit" busy={updateComment.isPending} busyLabel="Saving…">

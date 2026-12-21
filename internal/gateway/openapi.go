@@ -37,12 +37,21 @@ var errorDescriptions = map[int]string{
 	http.StatusInternalServerError: "An unexpected error, logged with the requestId (INTERNAL_SERVER_ERROR)",
 }
 
+// errorDescriptionInvalidSession describes the 401 of the operations open to visitors: a request without an access
+// token is a visitor's, so only one whose access token is invalid or has expired is answered 401 (see authenticate).
+const errorDescriptionInvalidSession = "An access token cookie that is invalid or has expired: refresh the session, or send none to read as a visitor (UNAUTHENTICATED)"
+
 // The security requirements of the operations.
 var (
 	signedIn           = []map[string][]string{{AccessTokenCookie: {}}}
 	optionallySignedIn = []map[string][]string{{}, {AccessTokenCookie: {}}}
 	withRefreshToken   = []map[string][]string{{RefreshTokenCookie: {}}}
 )
+
+// optional tells whether an operation is open to visitors, while it reads the access token when there is one.
+func optional(op *huma.Operation) bool {
+	return len(op.Security) > 1
+}
 
 // humaConfig is the configuration of the API: JSON only, with no $schema links in the responses, unknown query
 // parameters refused, and Swagger UI outside production.
@@ -95,7 +104,7 @@ func register[I, O any](g *Gateway, op huma.Operation, errorStatuses []int, hand
 	// The operations that read the access token check it first (see authenticate)
 	for _, requirement := range op.Security {
 		if _, ok := requirement[AccessTokenCookie]; ok {
-			op.Middlewares = append(op.Middlewares, g.authenticate(len(op.Security) > 1))
+			op.Middlewares = append(op.Middlewares, g.authenticate(optional(&op)))
 		}
 	}
 
@@ -151,8 +160,13 @@ func (g *Gateway) finishOpenAPI() {
 			delete(op.Responses, "422")
 
 			for _, status := range append(g.errorStatuses[op.OperationID], http.StatusInternalServerError) {
+				description := errorDescriptions[status]
+				if status == http.StatusUnauthorized && optional(op) {
+					description = errorDescriptionInvalidSession
+				}
+
 				op.Responses[strconv.Itoa(status)] = &huma.Response{
-					Description: errorDescriptions[status],
+					Description: description,
 					Content:     map[string]*huma.MediaType{"application/json": {Schema: errorSchema}},
 				}
 			}
