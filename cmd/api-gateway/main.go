@@ -102,8 +102,21 @@ func run(ctx context.Context, config gateway.Config, logger *slog.Logger) error 
 		return err
 	}
 
-	// Comments from before they carried their post's visibility, brought in line in the background
-	go api.RunCommentVisibilityBackfill(ctx)
+	// Comments from before they carried their post's visibility, brought in line in the background. It ends before the
+	// clients it calls are closed (the deferred calls run last first)
+	backfillCtx, stopBackfill := context.WithCancel(ctx)
+	backfilled := make(chan struct{})
+
+	go func() {
+		defer close(backfilled)
+
+		api.RunCommentVisibilityBackfill(backfillCtx)
+	}()
+
+	defer func() {
+		stopBackfill()
+		<-backfilled
+	}()
 
 	server := &http.Server{
 		Addr:              ":" + config.HTTPPort,

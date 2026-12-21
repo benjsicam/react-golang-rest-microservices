@@ -1,9 +1,13 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -35,15 +39,24 @@ func (f *backfillComments) ListComments(_ context.Context, in *commentsv1.ListCo
 
 	f.lists++
 
-	var where map[string]any
-	if err := json.Unmarshal([]byte(in.GetQuery().GetWhere()), &where); err != nil || len(where) != 1 || !isNull(where, "postAuthorId") {
-		return nil, status.Error(codes.InvalidArgument, "unexpected where "+in.GetQuery().GetWhere())
+	var where struct {
+		PostAuthorID *string `json:"postAuthorId"`
+		ID           struct {
+			Gt string `json:"gt"`
+		} `json:"id"`
 	}
 
+	var fields map[string]any
+	if json.Unmarshal([]byte(in.GetQuery().GetWhere()), &fields) != nil || json.Unmarshal([]byte(in.GetQuery().GetWhere()), &where) != nil ||
+		!isNull(fields, "postAuthorId") || len(fields) > 2 || !slices.Contains([]string{"", `[{"id":"asc"}]`}, in.GetQuery().GetOrderBy()) {
+		return nil, status.Error(codes.InvalidArgument, "unexpected query "+in.GetQuery().GetWhere()+" "+in.GetQuery().GetOrderBy())
+	}
+
+	rows := slices.SortedFunc(slices.Values(f.rows), func(a, b *commentsv1.Comment) int { return strings.Compare(a.GetId(), b.GetId()) })
 	response := &commentsv1.ListCommentsResponse{}
 
-	for _, row := range f.rows {
-		if row.GetPostAuthorId() == "" && len(response.GetEdges()) < int(in.GetQuery().GetPageSize()) {
+	for _, row := range rows {
+		if row.GetPostAuthorId() == "" && row.GetId() > where.ID.Gt && len(response.GetEdges()) < int(in.GetQuery().GetPageSize()) {
 			response.Edges = append(response.Edges, &commentsv1.CommentEdge{Node: row})
 		}
 	}
@@ -93,7 +106,12 @@ type backfillPosts struct {
 	mu    sync.Mutex
 	posts map[string]*postsv1.Post
 	fails int
-	gets  int
+	// failing is the post whose reads fail, every post's when empty
+	failing string
+	gets    int
+	// changed runs after the first read of a post, as a publish or unpublish that runs while the backfill has read it
+	changed func(id string)
+	read    map[string]bool
 }
 
 func (f *backfillPosts) GetPost(_ context.Context, in *postsv1.GetPostRequest, _ ...grpc.CallOption) (*postsv1.GetPostResponse, error) {
@@ -102,7 +120,7 @@ func (f *backfillPosts) GetPost(_ context.Context, in *postsv1.GetPostRequest, _
 
 	f.gets++
 
-	if f.fails > 0 {
+	if f.fails > 0 && (f.failing == "" || f.failing == in.GetId()) {
 		f.fails--
 
 		return nil, status.Error(codes.Unavailable, "unavailable")
@@ -113,7 +131,14 @@ func (f *backfillPosts) GetPost(_ context.Context, in *postsv1.GetPostRequest, _
 		return nil, status.Error(codes.NotFound, "not found")
 	}
 
-	return &postsv1.GetPostResponse{Post: post}, nil
+	response := &postsv1.GetPostResponse{Post: &postsv1.Post{Id: post.GetId(), AuthorId: post.GetAuthorId(), Published: post.GetPublished()}}
+
+	if f.changed != nil && !f.read[in.GetId()] {
+		f.read = map[string]bool{in.GetId(): true}
+		f.changed(in.GetId())
+	}
+
+	return response, nil
 }
 
 func newBackfillGateway(t *testing.T, posts map[string]*postsv1.Post, rows ...*commentsv1.Comment) (*Gateway, *backfillComments, *backfillPosts) {
@@ -135,6 +160,7 @@ func TestBackfillCommentVisibilityBringsOlderCommentsInLineWithTheirPosts(t *tes
 		&commentsv1.Comment{Id: "c3", PostId: "published"},
 		&commentsv1.Comment{Id: "c4", PostId: "gone"},
 		&commentsv1.Comment{Id: "c5", PostId: "published", PostAuthorId: "bob"},
+		&commentsv1.Comment{Id: "c6"},
 	)
 
 	posts, err := g.BackfillCommentVisibility(t.Context())
@@ -152,7 +178,7 @@ func TestBackfillCommentVisibilityBringsOlderCommentsInLineWithTheirPosts(t *tes
 		got = append(got, visibility{row.GetId(), row.GetPostAuthorId(), row.GetPostDraft()})
 	}
 
-	assert.Equal(t, []visibility{{"c1", "alice", true}, {"c2", "alice", true}, {"c3", "bob", false}, {"c5", "bob", false}}, got)
+	assert.Equal(t, []visibility{{"c1", "alice", true}, {"c2", "alice", true}, {"c3", "bob", false}, {"c5", "bob", false}, {"c6", "", false}}, got)
 }
 
 func TestBackfillCommentVisibilityIsOneQueryOnceEveryCommentHasItsPostAuthor(t *testing.T) {
@@ -166,33 +192,66 @@ func TestBackfillCommentVisibilityIsOneQueryOnceEveryCommentHasItsPostAuthor(t *
 	assert.Zero(t, posts.gets)
 }
 
-func TestBackfillCommentVisibilityGoesThroughEveryPageAndStopsOnCommentsLeftWithoutAuthor(t *testing.T) {
-	published := map[string]*postsv1.Post{}
+func TestBackfillCommentVisibilityGoesThroughEveryPagePastCommentsLeftWithoutAuthor(t *testing.T) {
+	posts := map[string]*postsv1.Post{}
 	rows := []*commentsv1.Comment{}
 
-	for i := range backfillPageSize + 5 {
-		id := "p" + string(rune('A'+i/26)) + string(rune('a'+i%26))
-		published[id] = &postsv1.Post{Id: id, AuthorId: "alice", Published: true}
+	// A first page of comments that stay without their post author, then the comments of other posts
+	for i := range backfillPageSize {
+		rows = append(rows, &commentsv1.Comment{Id: fmt.Sprintf("c0-%03d", i), PostId: "p0"})
+	}
+
+	for i := range 5 {
+		id := fmt.Sprintf("p%d", i+1)
 		rows = append(rows, &commentsv1.Comment{Id: "c" + id, PostId: id})
 	}
 
-	g, comments, _ := newBackfillGateway(t, published, rows...)
-	comments.keeps = rows[0].GetPostId()
+	for _, row := range rows {
+		posts[row.GetPostId()] = &postsv1.Post{Id: row.GetPostId(), AuthorId: "alice", Published: true}
+	}
+
+	g, comments, _ := newBackfillGateway(t, posts, rows...)
+	comments.keeps = "p0"
 
 	count, err := g.BackfillCommentVisibility(t.Context())
 
 	require.NoError(t, err)
-	assert.Equal(t, backfillPageSize+5, count)
-	assert.Equal(t, 3, comments.lists)
+	assert.Equal(t, 6, count)
+	assert.Equal(t, 2, comments.lists)
 
-	left := []string{}
+	left := 0
 	for _, row := range comments.rows {
 		if row.GetPostAuthorId() == "" {
-			left = append(left, row.GetId())
+			assert.Equal(t, "p0", row.GetPostId())
+
+			left++
 		}
 	}
 
-	assert.Equal(t, []string{rows[0].GetId()}, left)
+	assert.Equal(t, backfillPageSize, left)
+}
+
+// A publish or unpublish that runs between the backfill's read of the post and its write changes the post, then the
+// visibility of its comments: the backfill's write, which comes after, must not leave them as the post was before.
+func TestBackfillCommentVisibilityWritesAgainWhenThePostChangesMeanwhile(t *testing.T) {
+	for _, published := range []bool{true, false} {
+		g, comments, posts := newBackfillGateway(t,
+			map[string]*postsv1.Post{"p1": {Id: "p1", AuthorId: "alice", Published: published}},
+			&commentsv1.Comment{Id: "c1", PostId: "p1"},
+		)
+		posts.changed = func(id string) {
+			post := posts.posts[id]
+			post.Published = !post.Published
+			// What the publish or unpublish writes, after changing the post
+			comments.rows[0].PostDraft, comments.rows[0].PostAuthorId = !post.GetPublished(), post.GetAuthorId()
+		}
+
+		_, err := g.BackfillCommentVisibility(t.Context())
+
+		require.NoError(t, err)
+		assert.Equal(t, published, comments.rows[0].GetPostDraft(), "a post published at first: %v", published)
+		assert.Equal(t, 3, posts.gets, "read, read again after the write that it undid, and once more after writing again")
+	}
 }
 
 func TestRunCommentVisibilityBackfillTriesAgainUntilItIsDone(t *testing.T) {
@@ -205,8 +264,29 @@ func TestRunCommentVisibilityBackfillTriesAgainUntilItIsDone(t *testing.T) {
 
 	g.RunCommentVisibilityBackfill(t.Context())
 
-	assert.Equal(t, 3, posts.gets)
+	// Two failures, then the read and the read again after writing
+	assert.Equal(t, 4, posts.gets)
 	assert.Equal(t, "alice", comments.rows[0].GetPostAuthorId())
+}
+
+func TestRunCommentVisibilityBackfillCountsThePostsOfEveryAttempt(t *testing.T) {
+	retry := BackfillRetry
+	BackfillRetry = time.Millisecond
+	t.Cleanup(func() { BackfillRetry = retry })
+
+	g, _, posts := newBackfillGateway(t,
+		map[string]*postsv1.Post{"p1": {Id: "p1", AuthorId: "alice", Published: true}, "p2": {Id: "p2", AuthorId: "alice", Published: true}},
+		&commentsv1.Comment{Id: "c1", PostId: "p1"},
+		&commentsv1.Comment{Id: "c2", PostId: "p2"},
+	)
+	posts.fails, posts.failing = 1, "p2"
+
+	var logs bytes.Buffer
+	g.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+
+	g.RunCommentVisibilityBackfill(t.Context())
+
+	assert.Contains(t, logs.String(), `"msg":"Brought older comments in line with their posts","posts":2`)
 }
 
 func TestRunCommentVisibilityBackfillStopsWithItsContext(t *testing.T) {
