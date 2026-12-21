@@ -150,7 +150,10 @@ func (g *Gateway) search(ctx context.Context, input *searchInput) (*searchPageOu
 		return nil, err
 	}
 
-	page := SearchPage{Data: results, TotalCount: response.GetTotalSize(), PageInfo: PageInfo{
+	// The hits left out are not counted either, so that a search whose records fit on one page counts what it shows,
+	// and a record the viewer may not see adds nothing to the count.
+	left := int64(len(response.GetHits()) - len(results))
+	page := SearchPage{Data: results, TotalCount: max(0, response.GetTotalSize()-left), PageInfo: PageInfo{
 		HasNextPage:     response.GetNextPageToken() != "",
 		HasPreviousPage: input.After != "",
 	}}
