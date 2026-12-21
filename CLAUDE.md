@@ -48,6 +48,8 @@ The gateway refuses a longer value with `BAD_USER_INPUT`, and the web app's form
   them. Unpublishing a post hides its comments (`setPostVisibility`) before the post changes; publishing shows them after.
 - Commenting on a post the user cannot see is `BAD_USER_INPUT` ("Post not found."). After creating a comment the gateway
   checks the post again, in case it was unpublished meanwhile.
+- Comments from before comments carried `postDraft` and `postAuthor` (they have no `postAuthor`) are brought in line with
+  their posts by the gateway, in the background each time it starts; those of a post deleted meanwhile are deleted.
 
 ### Deletes cascade
 

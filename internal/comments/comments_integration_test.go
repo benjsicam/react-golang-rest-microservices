@@ -140,3 +140,38 @@ func TestPostVisibility(t *testing.T) {
 	_, err = client.SetPostVisibility(ctx, &commentsv1.SetPostVisibilityRequest{PostId: "nope", PostAuthorId: alice})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
+
+// The gateway finds the comments written before comments carried their post's visibility by their missing post
+// author (see gateway.BackfillCommentVisibility).
+func TestCommentsWithoutPostAuthor(t *testing.T) {
+	database := testenv.Database(t, migrations.FS)
+	conn := testenv.Serve(t, func(server *grpc.Server) {
+		commentsv1.RegisterCommentServiceServer(server, comments.NewServer(database))
+	})
+	client := commentsv1.NewCommentServiceClient(conn)
+	ctx := context.Background()
+
+	older, err := client.CreateComment(ctx, &commentsv1.CreateCommentRequest{Text: "Hi", AuthorId: bob, PostId: post})
+	require.NoError(t, err)
+
+	_, err = client.CreateComment(ctx, &commentsv1.CreateCommentRequest{Text: "Hi", AuthorId: bob, PostId: other, PostAuthorId: alice})
+	require.NoError(t, err)
+
+	without := func() []string {
+		page, err := client.ListComments(ctx, &commentsv1.ListCommentsRequest{Query: &commonv1.Query{Where: `{"postAuthorId":null}`, PageSize: 100}})
+		require.NoError(t, err)
+
+		ids := []string{}
+		for _, edge := range page.GetEdges() {
+			ids = append(ids, edge.GetNode().GetId())
+		}
+
+		return ids
+	}
+
+	assert.Equal(t, []string{older.GetComment().GetId()}, without())
+
+	_, err = client.SetPostVisibility(ctx, &commentsv1.SetPostVisibilityRequest{PostId: post, PostDraft: true, PostAuthorId: alice})
+	require.NoError(t, err)
+	assert.Empty(t, without())
+}

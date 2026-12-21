@@ -102,6 +102,9 @@ func run(ctx context.Context, config gateway.Config, logger *slog.Logger) error 
 		return err
 	}
 
+	// Comments from before they carried their post's visibility, brought in line in the background
+	go api.RunCommentVisibilityBackfill(ctx)
+
 	server := &http.Server{
 		Addr:              ":" + config.HTTPPort,
 		Handler:           api,
