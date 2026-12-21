@@ -2,9 +2,14 @@ package gateway
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	commentsv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/comments/v1"
 	commonv1 "github.com/benjsicam/react-golang-rest-microservices/gen/blog/common/v1"
@@ -19,19 +24,17 @@ const backfillPageSize = 100
 // while the stack starts.
 var BackfillRetry = 30 * time.Second
 
-// RunCommentVisibilityBackfill runs BackfillCommentVisibility, and again later if a service fails, until it is done or
-// ctx ends. It is meant to run in the background each time the gateway starts.
+// RunCommentVisibilityBackfill runs BackfillCommentVisibility, and again later while posts are left to do, until it is
+// done or ctx ends. It is meant to run in the background each time the gateway starts.
 func (g *Gateway) RunCommentVisibilityBackfill(ctx context.Context) {
-	// The posts of every attempt: those of an attempt that failed are done, and not looked at again
-	total := 0
+	backfill := g.newCommentVisibilityBackfill()
 
 	for {
-		posts, err := g.BackfillCommentVisibility(ctx)
-		total += posts
+		err := backfill.run(ctx)
 
 		if err == nil {
-			if total > 0 {
-				g.logger.InfoContext(ctx, "Brought older comments in line with their posts", slog.Int("posts", total))
+			if len(backfill.done) > 0 {
+				g.logger.InfoContext(ctx, "Brought older comments in line with their posts", slog.Int("posts", len(backfill.done)))
 			}
 
 			return
@@ -57,12 +60,63 @@ func (g *Gateway) RunCommentVisibilityBackfill(ctx context.Context) {
 // the post's author would leave them behind. The migration cannot do it, as posts and comments live in separate
 // databases. Such a comment has no postAuthorId: every comment since gets its post's. After the first time it finds
 // nothing to do in one query; every replica may run it at once, as each step can run again.
+func (g *Gateway) BackfillCommentVisibility(ctx context.Context) (int, error) {
+	backfill := g.newCommentVisibilityBackfill()
+	err := backfill.run(ctx)
+
+	return len(backfill.done), err
+}
+
+// commentVisibilityBackfill is what the attempts of one backfill share.
+type commentVisibilityBackfill struct {
+	g *Gateway
+	// done holds the posts whose comments are in line with them
+	done map[string]bool
+	// unsure holds the posts whose comments it wrote, or tried to, without reading the post back after: the write may
+	// be undoing a publish or unpublish, and their comments no longer lack their post author, so that the next attempt
+	// would not find them by that
+	unsure map[string]bool
+}
+
+func (g *Gateway) newCommentVisibilityBackfill() *commentVisibilityBackfill {
+	return &commentVisibilityBackfill{g: g, done: map[string]bool{}, unsure: map[string]bool{}}
+}
+
+// run is one attempt: the posts it left unsure, then every comment without its post author. A post that fails is left
+// for the next attempt, so that one whose comments cannot be written does not hold up the others; while a service is
+// down or the gateway stops, it stops at once, as every other post would fail the same way.
 //
 // It goes through those comments by id, each page after the last id of the one before: a cursor would not do, as the
 // comments of a page leave the filter once they are brought in line (a cursor whose record is gone gives an empty
 // page), and reading the first page again would never get past comments that stay without their post author.
-func (g *Gateway) BackfillCommentVisibility(ctx context.Context) (int, error) {
-	done := map[string]bool{}
+func (b *commentVisibilityBackfill) run(ctx context.Context) error {
+	failed := 0
+
+	bring := func(post string) error {
+		err := b.bringInLine(ctx, post)
+		if err == nil {
+			b.done[post] = true
+
+			return nil
+		}
+
+		if code := status.Code(err); ctx.Err() != nil || code == codes.Unavailable || code == codes.DeadlineExceeded {
+			return err
+		}
+
+		b.g.logger.WarnContext(ctx, "Failed to bring the comments of a post in line with it; trying again later", slog.String("post", post), logging.Err(err))
+
+		failed++
+
+		return nil
+	}
+
+	for _, post := range slices.Sorted(maps.Keys(b.unsure)) {
+		if err := bring(post); err != nil {
+			return err
+		}
+	}
+
 	last := ""
 
 	for {
@@ -71,11 +125,11 @@ func (g *Gateway) BackfillCommentVisibility(ctx context.Context) (int, error) {
 			where["id"] = Where{"gt": last}
 		}
 
-		page, err := g.clients.Comments.ListComments(ctx, &commentsv1.ListCommentsRequest{Query: &commonv1.Query{
+		page, err := b.g.clients.Comments.ListComments(ctx, &commentsv1.ListCommentsRequest{Query: &commonv1.Query{
 			Where: whereJSON(where), OrderBy: `[{"id":"asc"}]`, PageSize: backfillPageSize,
 		}})
 		if err != nil {
-			return len(done), err
+			return err
 		}
 
 		edges := page.GetEdges()
@@ -89,19 +143,23 @@ func (g *Gateway) BackfillCommentVisibility(ctx context.Context) (int, error) {
 		}
 
 		for _, post := range posts {
-			if err := g.bringCommentsInLine(ctx, post); err != nil {
-				return len(done), err
+			if err := bring(post); err != nil {
+				return err
 			}
-
-			done[post] = true
 		}
 
 		if len(edges) < backfillPageSize {
-			return len(done), nil
+			break
 		}
 
 		last = edges[len(edges)-1].GetNode().GetId()
 	}
+
+	if failed > 0 {
+		return fmt.Errorf("posts left to bring their comments in line with: %d", failed)
+	}
+
+	return nil
 }
 
 // commentVisibility is what the comments keep of their post.
@@ -110,19 +168,22 @@ type commentVisibility struct {
 	author string
 }
 
-// bringCommentsInLine records on every comment of a post whether it is a draft and who wrote it, or deletes them if the
-// post is gone. It reads the post again after each write, and writes again until what it wrote is what the post still
-// is: a publish or unpublish between its read and its write would otherwise be undone by the write, the comments of a
+// bringInLine records on every comment of a post whether it is a draft and who wrote it, or deletes them if the post
+// is gone. It reads the post again after each write, and writes again until what it wrote is what the post still is:
+// a publish or unpublish between its read and its write would otherwise be undone by the write, the comments of a
 // draft shown to everyone. Each one writes the comments' visibility after changing the post, so that a write of the
-// backfill that comes later reads the post as it is.
-func (g *Gateway) bringCommentsInLine(ctx context.Context, id string) error {
+// backfill that comes later reads the post as it is. Until that read, the post is unsure.
+func (b *commentVisibilityBackfill) bringInLine(ctx context.Context, id string) error {
 	var written *commentVisibility
 
 	for {
-		found, err := g.clients.Posts.GetPost(ctx, &postsv1.GetPostRequest{Id: id})
+		found, err := b.g.clients.Posts.GetPost(ctx, &postsv1.GetPostRequest{Id: id})
 		if isNotFound(err) {
 			// Left by a post deleted before deleting a post took its comments with it
-			_, err = g.clients.Comments.DeleteComments(ctx, &commentsv1.DeleteCommentsRequest{Where: whereJSON(Where{"postId": id})})
+			_, err = b.g.clients.Comments.DeleteComments(ctx, &commentsv1.DeleteCommentsRequest{Where: whereJSON(Where{"postId": id})})
+			if err == nil {
+				delete(b.unsure, id)
+			}
 
 			return err
 		}
@@ -133,10 +194,14 @@ func (g *Gateway) bringCommentsInLine(ctx context.Context, id string) error {
 
 		visibility := commentVisibility{draft: !found.GetPost().GetPublished(), author: found.GetPost().GetAuthorId()}
 		if written != nil && *written == visibility {
+			delete(b.unsure, id)
+
 			return nil
 		}
 
-		if err := g.setCommentsVisibility(ctx, id, visibility.draft, visibility.author); err != nil {
+		b.unsure[id] = true
+
+		if err := b.g.setCommentsVisibility(ctx, id, visibility.draft, visibility.author); err != nil {
 			return err
 		}
 

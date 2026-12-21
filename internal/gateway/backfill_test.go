@@ -31,6 +31,8 @@ type backfillComments struct {
 	lists int
 	// keeps is a post whose comments SetPostVisibility leaves as they are, as a service that never should
 	keeps string
+	// rejects is a post whose comments SetPostVisibility refuses to write
+	rejects string
 }
 
 func (f *backfillComments) ListComments(_ context.Context, in *commentsv1.ListCommentsRequest, _ ...grpc.CallOption) (*commentsv1.ListCommentsResponse, error) {
@@ -74,6 +76,10 @@ func isNull(where map[string]any, field string) bool {
 func (f *backfillComments) SetPostVisibility(_ context.Context, in *commentsv1.SetPostVisibilityRequest, _ ...grpc.CallOption) (*commentsv1.SetPostVisibilityResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	if in.GetPostId() == f.rejects {
+		return nil, status.Error(codes.InvalidArgument, "rejected")
+	}
 
 	for _, row := range f.rows {
 		if row.GetPostId() == in.GetPostId() && in.GetPostId() != f.keeps {
@@ -252,6 +258,61 @@ func TestBackfillCommentVisibilityWritesAgainWhenThePostChangesMeanwhile(t *test
 		assert.Equal(t, published, comments.rows[0].GetPostDraft(), "a post published at first: %v", published)
 		assert.Equal(t, 3, posts.gets, "read, read again after the write that it undid, and once more after writing again")
 	}
+}
+
+func TestBackfillCommentVisibilityLeavesAPostThatFailsForTheNextAttempt(t *testing.T) {
+	g, comments, _ := newBackfillGateway(t,
+		map[string]*postsv1.Post{"p1": {Id: "p1", AuthorId: "alice", Published: true}, "p2": {Id: "p2", AuthorId: "bob", Published: true}},
+		&commentsv1.Comment{Id: "c1", PostId: "p1"},
+		&commentsv1.Comment{Id: "c2", PostId: "p2"},
+	)
+	comments.rejects = "p1"
+
+	var logs bytes.Buffer
+	g.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+
+	count, err := g.BackfillCommentVisibility(t.Context())
+
+	require.EqualError(t, err, "posts left to bring their comments in line with: 1")
+	assert.Equal(t, 1, count)
+	assert.Empty(t, comments.rows[0].GetPostAuthorId())
+	assert.Equal(t, "bob", comments.rows[1].GetPostAuthorId())
+	assert.Contains(t, logs.String(), `"msg":"Failed to bring the comments of a post in line with it; trying again later","post":"p1"`)
+}
+
+func TestBackfillCommentVisibilityStopsAtOnceWhileAServiceIsDown(t *testing.T) {
+	g, _, posts := newBackfillGateway(t, nil, &commentsv1.Comment{Id: "c1", PostId: "p1"}, &commentsv1.Comment{Id: "c2", PostId: "p2"})
+	posts.fails = 1_000
+
+	_, err := g.BackfillCommentVisibility(t.Context())
+
+	assert.Equal(t, codes.Unavailable, status.Code(err))
+	assert.Equal(t, 1, posts.gets)
+}
+
+// When the post cannot be read back after a write, the write may have undone a publish or unpublish that ran
+// meanwhile, and the comments no longer lack their post author: the next attempt must read that post back all the same.
+func TestRunCommentVisibilityBackfillReadsBackAPostThatItCouldNotAfterWriting(t *testing.T) {
+	retry := BackfillRetry
+	BackfillRetry = time.Millisecond
+	t.Cleanup(func() { BackfillRetry = retry })
+
+	g, comments, posts := newBackfillGateway(t,
+		map[string]*postsv1.Post{"p1": {Id: "p1", AuthorId: "alice", Published: true}},
+		&commentsv1.Comment{Id: "c1", PostId: "p1"},
+	)
+	posts.changed = func(id string) {
+		// An unpublish that runs meanwhile: it changes the post, then hides its comments
+		posts.posts[id].Published = false
+		comments.rows[0].PostDraft, comments.rows[0].PostAuthorId = true, "alice"
+		// The read after the backfill's write, which shows them again, fails
+		posts.fails, posts.failing = 1, id
+	}
+
+	g.RunCommentVisibilityBackfill(t.Context())
+
+	assert.True(t, comments.rows[0].GetPostDraft())
+	assert.Equal(t, 4, posts.gets, "read, the read back that failed, then read, write and read back")
 }
 
 func TestRunCommentVisibilityBackfillTriesAgainUntilItIsDone(t *testing.T) {
