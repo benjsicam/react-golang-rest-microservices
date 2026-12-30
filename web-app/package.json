@@ -17,7 +17,7 @@
     "codegen": "openapi-typescript ../api/openapi.json --output src/api/generated/openapi.ts"
   },
   "overrides": {
-    "minimatch": "^11.0.13",
+    "minimatch": "^11.0.31",
     "openapi-typescript": {
       "typescript": "$typescript"
     }
