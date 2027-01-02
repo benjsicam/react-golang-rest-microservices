@@ -302,9 +302,12 @@ func TestSearchFillsANewIndexVersionAndSwapsToIt(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{b.index.Name}, aliased)
 
-	exists, err := b.index.OpenSearch.exists(ctx, old)
-	require.NoError(t, err)
-	assert.False(t, exists, "the old version is deleted")
+	// Deleted last, a moment after searches use the new version
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		exists, err := b.index.OpenSearch.exists(ctx, old)
+		require.NoError(c, err)
+		assert.False(c, exists, "the old version is deleted")
+	}, 10*time.Second, 100*time.Millisecond)
 
 	// An index deleted under search-svc is created and filled again
 	require.NoError(t, b.index.OpenSearch.delete(ctx, b.index.Name))

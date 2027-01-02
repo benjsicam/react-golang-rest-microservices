@@ -6,18 +6,18 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit -p tsconfig.build.json && vite build",
+    "build": "node node_modules/@typescript/native/bin/tsc --noEmit -p tsconfig.build.json && vite build",
     "preview": "vite preview",
     "lint": "eslint --max-warnings=0 .",
     "lint:fix": "eslint --fix .",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "node node_modules/@typescript/native/bin/tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "codegen": "openapi-typescript ../api/openapi.json --output src/api/generated/openapi.ts"
   },
   "overrides": {
-    "minimatch": "^11.0.13",
+    "minimatch": "^11.0.33",
     "openapi-typescript": {
       "typescript": "$typescript"
     }
@@ -32,13 +32,13 @@
     "node": ">=26"
   },
   "dependencies": {
-    "@fontsource-variable/literata": "^5.3.1",
-    "@fontsource-variable/public-sans": "^5.3.1",
-    "@tanstack/react-query": "^5.108.7",
+    "@fontsource-variable/literata": "^6.0.4",
+    "@fontsource-variable/public-sans": "^6.0.2",
+    "@tanstack/react-query": "^5.109.0",
     "openapi-fetch": "^0.17.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "react-router": "^8.5.4"
+    "react-router": "^8.5.5"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -46,23 +46,24 @@
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.15",
     "@types/node": "^26.6.12",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
+    "@typescript/native": "npm:typescript@^7.1.2",
+    "@vitejs/plugin-react": "^6.4.0",
     "@vitest/coverage-v8": "^5.1.2",
-    "@vitest/eslint-plugin": "^1.6.28",
+    "@vitest/eslint-plugin": "^1.6.30",
     "eslint": "^10.17.0",
-    "eslint-config-prettier": "^10.2.0",
+    "eslint-config-prettier": "^10.3.0",
     "eslint-plugin-prettier": "^5.5.7",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.8",
-    "globals": "^17.15.0",
+    "globals": "^17.15.1",
     "jsdom": "^31.3.0",
-    "prettier": "^3.10.2",
-    "typescript": "~6.0.3",
-    "typescript-eslint": "^8.75.0",
-    "vite": "^8.4.2",
-    "vitest": "^5.1.2",
-    "openapi-typescript": "^7.13.0"
+    "openapi-typescript": "^7.13.0",
+    "prettier": "^3.10.3",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "typescript-eslint": "^8.79.0",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
   }
 }

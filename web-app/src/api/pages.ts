@@ -23,7 +23,7 @@ export const allNodes = <TNode extends { id: string }>(data: InfiniteData<Page<T
 }
 
 /** Adds a record at the top of a list's first page, unless the list already has it. */
-export const prependNode = <TNode extends { id: string }>(data: InfiniteData<Page<TNode>, unknown> | undefined, node: TNode): InfiniteData<Page<TNode>, unknown> | undefined => {
+export const prependNode = <TNode extends { id: string }, TPageParam>(data: InfiniteData<Page<TNode>, TPageParam> | undefined, node: TNode): InfiniteData<Page<TNode>, TPageParam> | undefined => {
   if (!data || allNodes(data).some(({ id }) => id === node.id)) return data
 
   const [first, ...rest] = data.pages
@@ -35,7 +35,7 @@ export const prependNode = <TNode extends { id: string }>(data: InfiniteData<Pag
  * Adds a record at the end of the loaded pages, unless the list already has it, so that it shows at once even while
  * older pages are yet to load. If a later page brings it again, the list shows it there (see allNodes).
  */
-export const appendNode = <TNode extends { id: string }>(data: InfiniteData<Page<TNode>, unknown> | undefined, node: TNode): InfiniteData<Page<TNode>, unknown> | undefined => {
+export const appendNode = <TNode extends { id: string }, TPageParam>(data: InfiniteData<Page<TNode>, TPageParam> | undefined, node: TNode): InfiniteData<Page<TNode>, TPageParam> | undefined => {
   if (!data || allNodes(data).some(({ id }) => id === node.id)) return data
 
   const last = data.pages[data.pages.length - 1]

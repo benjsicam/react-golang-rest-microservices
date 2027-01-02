@@ -124,6 +124,8 @@ The gateway refuses a longer value with `BAD_USER_INPUT`, and the web app's form
 ### Code
 
 - Comments say why, in full sentences; names say what.
+- Type checks run TypeScript 7 (`@typescript/native`), named by its path as TypeScript 6 installs a `tsc` too. `typescript`
+  is TypeScript 6's API (`@typescript/typescript6`), which typescript-eslint and the code generators still need.
 - Every bug fix comes with a test that fails without it; new behaviour comes with tests at the level that shows it works
   (unit, integration or end to end).
 - Generated files (gRPC code, OpenAPI or GraphQL schema, the web app's API types, proto docs) are committed and

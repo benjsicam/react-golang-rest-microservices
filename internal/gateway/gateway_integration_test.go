@@ -406,8 +406,7 @@ func TestGateway(t *testing.T) {
 	})
 
 	t.Run("events", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
+		ctx := t.Context()
 
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/posts/events?expand=author", nil)
 		require.NoError(t, err)

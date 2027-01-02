@@ -201,7 +201,7 @@ func hasOperators(text string) bool {
 		return true
 	}
 
-	for _, word := range strings.Fields(text) {
+	for word := range strings.FieldsSeq(text) {
 		if strings.HasPrefix(word, "-") {
 			return true
 		}

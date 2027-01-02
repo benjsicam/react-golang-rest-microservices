@@ -391,8 +391,8 @@ func (t TrustProxy) ClientIP(r *http.Request) string {
 
 	if t.all || t.hops > 0 || len(t.prefixes) > 0 {
 		forwarded := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
-		for i := len(forwarded) - 1; i >= 0; i-- {
-			address := strings.TrimSpace(forwarded[i])
+		for _, hop := range slices.Backward(forwarded) {
+			address := strings.TrimSpace(hop)
 			if address == "" {
 				continue
 			}
