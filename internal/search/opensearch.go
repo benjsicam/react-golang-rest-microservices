@@ -145,8 +145,7 @@ func (o *OpenSearch) do(ctx context.Context, operation, target, method, path str
 			_ = response.Body.Close()
 		}
 
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
+		if urlErr, ok := errors.AsType[*url.Error](err); ok {
 			// Not the URL, which may hold credentials
 			err = urlErr.Err
 		}

@@ -157,7 +157,7 @@ func unpublish(t *testing.T, g *Gateway) error {
 
 	ctx := context.WithValue(t.Context(), userKey{}, &usersv1.User{Id: "u1"})
 	published := false
-	_, err := g.updatePost(ctx, &updatePostInput{IDParam: IDParam{ID: "p1"}, Body: UpdatePostInput{Published: &published}})
+	_, err := g.updatePost(ctx, &updatePostInput{ID: "p1", Body: UpdatePostInput{Published: &published}})
 
 	return err
 }

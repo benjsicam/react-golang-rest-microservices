@@ -179,8 +179,7 @@ func newHumaError(statusCode int, message string, errs ...error) huma.StatusErro
 			continue
 		}
 
-		var detail *huma.ErrorDetail
-		if errors.As(err, &detail) {
+		if detail, ok := errors.AsType[*huma.ErrorDetail](err); ok {
 			messages = append(messages, describe(detail))
 
 			continue

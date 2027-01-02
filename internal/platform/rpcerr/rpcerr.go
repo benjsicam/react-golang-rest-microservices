@@ -86,8 +86,7 @@ func FromError(err error) *status.Status {
 	case pgconn.SafeToRetry(err), pgconn.Timeout(err), errors.As(err, &netErr):
 		return status.New(codes.Unavailable, MsgServiceUnavailable)
 	default:
-		var connectErr *pgconn.ConnectError
-		if errors.As(err, &connectErr) {
+		if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
 			return status.New(codes.Unavailable, MsgServiceUnavailable)
 		}
 

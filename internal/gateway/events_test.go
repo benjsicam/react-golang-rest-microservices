@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -35,9 +36,9 @@ func endedSpan(t *testing.T, recorder *tracetest.SpanRecorder, name string) sdkt
 
 	// The latest: the recorder keeps the spans of every test of the package
 	ended := recorder.Ended()
-	for i := len(ended) - 1; i >= 0; i-- {
-		if ended[i].Name() == name {
-			return ended[i]
+	for _, span := range slices.Backward(ended) {
+		if span.Name() == name {
+			return span
 		}
 	}
 

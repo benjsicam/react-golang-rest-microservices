@@ -157,7 +157,7 @@ func TestListPages(t *testing.T) {
 
 	names := []string{"Ann", "Bob", "Cid", "Dee", "Eve"}
 	for i, name := range names {
-		age := proto.Int32(int32(20 + i%2))
+		age := new(int32(20 + i%2))
 		if i == 2 {
 			age = nil
 		}
