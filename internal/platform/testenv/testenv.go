@@ -33,8 +33,8 @@ import (
 
 // Images are the images the containers run, as in docker-compose.yaml.
 const (
-	PostgresImage   = "postgres:18-alpine"
-	RedisImage      = "redis:8-alpine"
+	PostgresImage   = "postgres:19-alpine"
+	RedisImage      = "redis:8.12-alpine"
 	OpenSearchImage = "opensearchproject/opensearch:3.10.1"
 )
 

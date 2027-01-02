@@ -17,7 +17,7 @@ concurrency:
 env:
   KUSTOMIZE_VERSION: v5.8.3
   KUBECONFORM_VERSION: v0.8.0
-  KUBERNETES_VERSION: 1.37.0
+  KUBERNETES_VERSION: 1.38.0
 
 jobs:
   validate:

@@ -9,7 +9,7 @@ x-otel-env: &otel-env
 # many client connections share a few Postgres server connections; pgx's prepared
 # statements work through it (PgBouncer 1.21+). Migrations bypass the pooler (DB_DIRECT_HOST).
 x-pgbouncer: &pgbouncer
-  image: "edoburu/pgbouncer:v1.26.1-p0"
+  image: "edoburu/pgbouncer:v1.26.2-p0"
   expose:
     - "5432"
   environment: &pgbouncer-env

@@ -51,7 +51,7 @@ spec:
             - pod-template-hash
       containers:
         - name: pgbouncer
-          image: edoburu/pgbouncer:v1.26.1-p0
+          image: edoburu/pgbouncer:v1.26.2-p0
           imagePullPolicy: IfNotPresent
           ports:
             - name: postgres
